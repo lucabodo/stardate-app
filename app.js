@@ -439,7 +439,7 @@
     const on = b.status === "accepted", placed = b.status === "on_calendar";
     return h("div", { class: "row plan", "data-id": str(b.id) },
       h("div", { class: "time" }, h("b", null, D.time(b.start).replace(/ [AP]M/, "") + "–" + D.time(b.end))),
-      h("span", { class: "body" }, h("span", { class: "t one" }, str(b.title)),
+      h("span", { class: "body" }, h("span", { class: "t" }, str(b.title)),
         h("span", { class: "m" }, placed ? "On your calendar" : on ? "On your calendar after the next run" : "Suggested")),
       placed ? null : h("button", { class: "pillbtn trail" + (on ? " on" : ""), type: "button", "aria-pressed": on ? "true" : "false",
                                     onclick: () => (on ? undo(b.id) : act(b, "accept")) }, h("span", null, on ? icon("check", 14) : null, on ? "Added" : "Add")));
