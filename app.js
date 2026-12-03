@@ -1,16 +1,18 @@
 "use strict";
-// Stardate: Luca's to-do screen. Reads today/today.json from the private stardate repository and
-// writes taps and notes to inbox/, straight from this phone to GitHub. Nothing else is contacted.
+// Stardate: Luca's own to-do app. It reads today/app.json from the private stardate repository and
+// writes what he does to inbox/, straight from this phone to GitHub. Nothing else is contacted.
 (function () {
+  const D = window.SDDates, icon = window.SDIcon;
   const OWNER = "lucabodo", REPO = "stardate", BRANCH = "main";
   const API = "https://api.github.com/repos/" + OWNER + "/" + REPO + "/contents/";
-  const K_TOKEN = "stardate.token", K_CACHE = "stardate.cache";
-  const TIMEOUT_MS = 10000, STALE_HOURS = 26, GRACE_MS = 30 * 60000;
+  const K_TOKEN = "stardate.token", K_CACHE = "stardate.cache2", K_LOOK = "stardate.look";
+  const VAPID = ""; // public key for notifications; empty means the switch is not offered
+  const TIMEOUT_MS = 10000, STALE_HOURS = 26, GRACE_MS = 30 * 60000, HOLD_MS = 900;
   const AREA = { real_estate: "Real estate", home: "Home", money: "Money", companies_tax: "Companies and tax",
                  family: "Family", health: "Health", car: "Car", work_admin: "Work admin" };
-  const HOT = { overdue: 1, today: 1, tomorrow: 1 };
-  const DID = { done: "Done", tomorrow: "Moved to tomorrow", dismiss: "Will not be shown again", wrong: "Marked as wrong",
-                approve: "Rule approved", reject: "Rule rejected" };
+  const TABS = [["today", "Today"], ["week", "Week"], ["projects", "Projects"], ["waiting", "Waiting"], ["done", "Done"]];
+  const LOOKS = [["paper", "Paper"], ["daylight", "Daylight"], ["graphite", "Graphite"]];
+  const HIDES = { done: 1, dismiss: 1, wrong: 1, approve: 1, reject: 1, answered: 1 };
 
   const str = (v) => (v === null || v === undefined ? "" : String(v));
   const arr = (v) => (Array.isArray(v) ? v : []);
@@ -20,19 +22,20 @@
     del(k) { try { localStorage.removeItem(k); } catch (e) {} },
   };
   function loadCache() {
-    try {
-      const c = JSON.parse(store.get(K_CACHE) || "null");
-      if (c && typeof c === "object") {
-        if (!c.hidden || typeof c.hidden !== "object") c.hidden = {};
-        c.notes = arr(c.notes);
-        return c;
-      }
-    } catch (e) {}
-    return { today: null, hidden: {}, notes: [] };
+    let c = null;
+    try { c = JSON.parse(store.get(K_CACHE) || "null"); } catch (e) { c = null; }
+    if (!c || typeof c !== "object") c = {};
+    const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+    return { doc: c.doc && typeof c.doc === "object" ? c.doc : null, marks: obj(c.marks), mine: arr(c.mine), queue: arr(c.queue),
+             seen: c.seen && typeof c.seen === "object" ? c.seen : null, open: obj(c.open), prep: obj(c.prep),
+             later: str(c.later), push: !!c.push };
   }
-  const state = { token: store.get(K_TOKEN), cache: loadCache(), error: "", badToken: false, loading: false,
-                  sheet: null, toast: null, open: {}, lastRefresh: 0, confirmRemove: false, setupError: "", busy: false };
-  const save = () => store.set(K_CACHE, JSON.stringify(state.cache));
+  const c = loadCache();
+  const state = { token: store.get(K_TOKEN), tab: "today", loading: false, error: "", offline: false, badToken: false, stuck: false,
+                  sheet: null, toast: null, capture: false, search: false, busy: false, setupError: "", lastRefresh: 0,
+                  fresh: {}, scroll: {}, queueSince: 0, pushNote: "" };
+  const save = () => store.set(K_CACHE, JSON.stringify(c));
+  const pending = {}; // ticks in their short grace period: id -> timer
 
   // ---------- GitHub ----------
   function fail(code, message) { const e = new Error(message); e.code = code; return e; }
@@ -53,19 +56,19 @@
   function httpFail(r) {
     if (r.status === 401) return fail(401, "GitHub refused the key");
     if (r.status === 403 || r.status === 429) {
-      return r.headers.get("x-ratelimit-remaining") === "0" ? fail(429, "GitHub is busy, try again in a few minutes")
+      return r.headers.get("x-ratelimit-remaining") === "0" ? fail(429, "Your list is busy. Try again in a few minutes.")
                                                             : fail(403, "GitHub refused the key");
     }
     if (r.status === 404) return fail(404, "This key cannot see your list");
     return fail(r.status, "GitHub error " + r.status);
   }
-  async function fetchToday(token) {
-    const r = await gh(token, "today/today.json?ref=" + BRANCH + "&t=" + Date.now(),
+  async function fetchDoc(token) {
+    const r = await gh(token, "today/app.json?ref=" + BRANCH + "&t=" + Date.now(),
                        { headers: { Accept: "application/vnd.github.raw+json" } });
     if (!r.ok) throw httpFail(r);
     let doc = null;
     try { doc = JSON.parse(await r.text()); } catch (e) { doc = null; }
-    if (!doc || typeof doc !== "object" || !Array.isArray(doc.items)) throw fail(-1, "The list on GitHub is unreadable");
+    if (!doc || typeof doc !== "object" || !Array.isArray(doc.items)) throw fail(-1, "The list could not be read");
     return doc;
   }
   function b64encode(text) {
@@ -75,22 +78,23 @@
   }
   function b64decode(b64) {
     const bin = atob(str(b64).replace(/\s/g, ""));
-    return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+    return new TextDecoder().decode(Uint8Array.from(bin, (ch) => ch.charCodeAt(0)));
   }
-  // Append one entry to a JSON file in the repository: {"<key>": [...]}.
-  async function append(token, path, key, entry) {
+  // Write one change to a JSON file in the repository. kind "append": add an entry to {"<key>": [...]};
+  // kind "put": replace the file. Never overwrites a file that could not be read.
+  async function send(token, job) {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const g = await gh(token, path + "?ref=" + BRANCH + "&t=" + Date.now());
-      let doc = {}; doc[key] = [];
+      const g = await gh(token, job.path + "?ref=" + BRANCH + "&t=" + Date.now());
+      let doc = job.kind === "put" ? job.doc : {};
       let sha = null;
+      if (job.kind !== "put") doc[job.key] = [];
       if (g.status === 200) {
         const meta = await g.json();
         sha = meta.sha;
-        if (str(meta.content).trim()) {
+        if (job.kind !== "put" && str(meta.content).trim()) {
           let parsed = null;
           try { parsed = JSON.parse(b64decode(meta.content)); } catch (e) { parsed = null; }
-          // Never overwrite a file that could not be read: earlier taps would be lost.
-          if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed[key])) {
+          if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed[job.key])) {
             throw fail(-1, "The inbox file on GitHub is unreadable. Nothing was changed.");
           }
           doc = parsed;
@@ -98,94 +102,189 @@
       } else if (g.status !== 404) {
         throw httpFail(g);
       }
-      doc[key].push(entry);
-      const body = { message: "phone: " + key, content: b64encode(JSON.stringify(doc, null, 2)), branch: BRANCH };
+      if (job.kind !== "put") doc[job.key].push(job.entry);
+      const body = { message: "phone: " + (job.key || "settings"), content: b64encode(JSON.stringify(doc, null, 2)), branch: BRANCH };
       if (sha) body.sha = sha;
-      const p = await gh(token, path, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const p = await gh(token, job.path, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       if (p.status === 200 || p.status === 201) return true;
       if (p.status !== 409 && p.status !== 422) throw httpFail(p);
     }
-    throw fail(-1, "GitHub was busy, try again");
+    throw fail(0, "GitHub was busy");
   }
-  // One write at a time, in the order of the taps.
-  let chain = Promise.resolve();
-  function enqueue(fn) {
-    const p = chain.then(fn, fn);
-    chain = p.catch(() => {});
-    return p;
+  // Every change is kept on the phone until GitHub has it, in the order it was made.
+  let pumping = false;
+  async function pump() {
+    if (pumping || !state.token) return;
+    pumping = true;
+    while (c.queue.length) {
+      const job = c.queue[0];
+      try {
+        await send(state.token, job);
+        c.queue.shift();
+        state.stuck = false;
+        save();
+      } catch (e) {
+        if (e.code === 0 || e.code === 429 || e.code >= 500) { state.stuck = true; break; } // keep it and try again later
+        c.queue.shift();
+        if (e.code === 401 || e.code === 403) state.badToken = true;
+        rollback(job);
+        save();
+        showToast("Not saved. Try again.", null);
+      }
+    }
+    pumping = false;
+    if (!c.queue.length) state.queueSince = 0;
+    render();
+  }
+  function enqueue(job) {
+    c.queue.push(job);
+    if (!state.queueSince) state.queueSince = Date.now();
+    save();
+    pump();
+    setTimeout(render, 2100);
+  }
+  function rollback(job) {
+    const e = job.entry || {};
+    if (job.key === "ticks" && e.id) delete c.marks[e.id];
+    if (job.key === "captures" && e.id) c.mine = c.mine.filter((n) => n.id !== e.id);
+    state.fresh[e.id] = true;
   }
 
+  // ---------- the list as Luca sees it: what the agent published, plus what he has done since ----------
+  function model() {
+    const doc = c.doc || {}, now = new Date(), today = D.iso(now);
+    const known = {};
+    const apply = (raw) => {
+      const x = Object.assign({}, raw), m = c.marks[x.id];
+      if (m) {
+        if (m.pinned !== undefined) x.pinned = m.pinned;
+        if (m.answer) x.answer = m.answer;
+        if (m.when && m.when > today) { x.bucket = "snoozed"; x.show_on = m.when; }
+        if (m.hide) x.hidden = m.hide;
+      }
+      return x;
+    };
+    const items = arr(doc.items).filter((i) => i && i.id && i.title).map((i) => { known[i.id] = true; return apply(i); });
+    const mine = c.mine.filter((n) => n && n.id && !known[n.id]).map((n) => apply(
+      { id: n.id, title: str(n.text).slice(0, 48), what: str(n.text), due: n.due || null, typed: true, local: true, bucket: "mine",
+        area: "home", kind: "do", type: "errand", age: 0 }));
+    const all = items.concat(mine).filter((i) => !i.hidden);
+    const pinnedFirst = (list) => list.filter((i) => i.pinned).concat(list.filter((i) => !i.pinned));
+    const needs = pinnedFirst(all.filter((i) => i.bucket === "now" || (i.pinned && i.bucket === "later")));
+    const later = all.filter((i) => i.bucket === "later" && !i.pinned);
+    const hiddenIds = (list) => arr(list).filter((x) => x && x.id && !(c.marks[x.id] && c.marks[x.id].hide));
+    return {
+      doc, now, today, all, needs, later,
+      yours: all.filter((i) => i.bucket === "mine" || (i.typed && i.bucket === "later" && !i.pinned)),
+      waiting: all.filter((i) => i.bucket === "waiting").sort((a, b) => (b.age || 0) - (a.age || 0)),
+      snoozed: all.filter((i) => i.bucket === "snoozed"),
+      appts: hiddenIds(doc.appointments).filter((a) => D.parseIso(a.date)),
+      plan: arr(doc.plan).filter((b) => b && b.id).map((b) => {
+        const m = c.marks[b.id];
+        return Object.assign({}, b, m && m.plan && b.status !== "on_calendar" ? { status: m.plan } : null);
+      }).filter((b) => b.status !== "skipped"),
+      proposals: hiddenIds(doc.proposals), questions: hiddenIds(doc.questions), interview: hiddenIds(doc.interview),
+      review: doc.review || null, done: arr(doc.done).filter((x) => x && x.id), health: doc.health || {},
+    };
+  }
+  const find = (M, id) => M.all.find((i) => i.id === id) || null;
+
   // ---------- actions ----------
-  function problem(e) {
-    if (e && (e.code === 401 || e.code === 403)) state.badToken = true;
-    showToast("Not saved: " + str(e && e.message ? e.message : e), null);
+  const SAID = { done: "Done", tomorrow: "Moved to tomorrow", dismiss: "Won't show this again", wrong: "Marked as wrong. Thanks.",
+                 pin: "Pinned", unpin: "Unpinned", approve: "Rule approved", reject: "Rule declined", accept: "Added to your plan",
+                 skip: "Skipped", received: "Marked as received" };
+  function act(item, action, value, said) {
+    const id = str(item.id), at = new Date();
+    if (!id) return;
+    const m = c.marks[id] || {};
+    m.at = at.getTime();
+    m.title = str(item.title || item.text);
+    let undoable = false;
+    if (action === "done" || action === "dismiss" || action === "wrong") { m.hide = action; undoable = true; }
+    else if (action === "approve" || action === "reject") m.hide = action;
+    else if (action === "tomorrow") { m.when = D.iso(D.addDays(at, 1)); undoable = true; }
+    else if (action === "date") { m.when = str(value); undoable = true; }
+    else if (action === "pin") m.pinned = true;
+    else if (action === "unpin") m.pinned = false;
+    else if (action === "answer") { if (/^[qi]-/.test(id)) m.hide = "answered"; else m.answer = str(value); }
+    else if (action === "accept") m.plan = "accepted";
+    else if (action === "skip") m.plan = "skipped";
+    c.marks[id] = m;
+    const entry = { id: id, title: m.title, action: action, at: at.toISOString() };
+    if (value !== undefined && value !== null) entry.value = str(value);
+    const label = said || (action === "date" ? "Moved to " + D.full(D.parseIso(value) || at) : action === "answer" ? "Noted" : SAID[action] || "Saved");
+    state.sheet = state.sheet && state.sheet.kind === "q" ? state.sheet : (action === "pin" || action === "unpin" || action === "answer" ? state.sheet : null);
+    showToast(label, undoable ? id : null);
+    enqueue({ kind: "append", path: "inbox/ticks.json", key: "ticks", entry: entry });
+  }
+  function undo(id) {
+    const m = c.marks[id];
+    if (!m) return;
+    delete m.hide; delete m.when; delete m.plan;
+    m.at = Date.now();
+    state.toast = null;
+    enqueue({ kind: "append", path: "inbox/ticks.json", key: "ticks", entry: { id: id, title: str(m.title), action: "undo", at: new Date().toISOString() } });
+  }
+  // A tick holds for a moment before it counts, so a slip of the thumb costs nothing.
+  function tick(item) {
+    const id = str(item.id);
+    if (pending[id]) { clearTimeout(pending[id]); delete pending[id]; render(); return; }
+    pending[id] = setTimeout(() => {
+      const el = document.querySelector('.row[data-id="' + (window.CSS && CSS.escape ? CSS.escape(id) : id) + '"]');
+      const finish = () => { delete pending[id]; act(item, "done", null, item.bucket === "waiting" ? SAID.received : null); };
+      if (!el) return finish();
+      el.style.setProperty("max-height", el.offsetHeight + "px");
+      void el.offsetHeight;
+      el.classList.add("collapsing");
+      setTimeout(finish, 270);
+    }, HOLD_MS);
+    render();
+  }
+  function addMine(text, due, words) {
+    const clean = str(text).replace(/\s+/g, " ").trim().slice(0, 300);
+    if (!clean) return false;
+    const at = new Date();
+    const id = D.iso(at) + "-u-" + (at.getTime().toString(36) + Math.random().toString(36).slice(2, 6)).slice(-10);
+    c.mine.push({ id: id, text: clean, due: due || null, at: at.getTime() });
+    const entry = { text: clean, at: at.toISOString(), id: id };
+    if (due) { entry.due = due; entry.due_text = str(words).slice(0, 40); }
+    state.fresh[id] = true;
+    enqueue({ kind: "append", path: "inbox/capture.json", key: "captures", entry: entry });
+    showToast("Added", null);
+    return true;
   }
   async function refresh() {
     if (!state.token || state.loading) return;
     state.loading = true;
     render();
     try {
-      const fresh = await fetchToday(state.token);
-      // Keep a tap hidden unless the agent published well after it: a tap made during a run
-      // has not been applied yet.
+      const fresh = await fetchDoc(state.token);
+      // Keep what he did unless the agent published well after it: a tap made during a run has not been applied yet.
       const published = Date.parse(fresh.updated_at);
       const cut = isNaN(published) ? 0 : published - GRACE_MS;
-      Object.keys(state.cache.hidden).forEach((id) => {
-        const mark = state.cache.hidden[id];
-        if (!mark || !(mark.at > cut)) delete state.cache.hidden[id];
-      });
-      state.cache.notes = state.cache.notes.filter((n) => n && n.at > cut);
-      state.cache.today = fresh;
-      state.error = "";
-      state.badToken = false;
+      const ids = {};
+      arr(fresh.items).forEach((i) => { if (i && i.id) ids[i.id] = true; });
+      Object.keys(c.marks).forEach((id) => { if (!c.marks[id] || !(c.marks[id].at > cut)) delete c.marks[id]; });
+      c.mine = c.mine.filter((n) => n && !ids[n.id] && n.at > cut);   // once a run has seen it, the list speaks for it
+      if (c.seen && c.doc) arr(fresh.items).forEach((i) => { if (i && i.id && !c.seen[i.id]) state.fresh[i.id] = true; });
+      c.doc = fresh;
+      state.error = ""; state.offline = false; state.badToken = false;
     } catch (e) {
       state.error = str(e.message || e);
+      state.offline = e.code === 0;
       if (e.code === 401 || e.code === 403) state.badToken = true;
     }
     state.loading = false;
     state.lastRefresh = Date.now();
     save();
     render();
+    pump();
   }
-  function act(item, action) {
-    const id = str(item.id), title = str(item.title || item.text), at = new Date();
-    if (!id || state.cache.hidden[id]) return Promise.resolve();
-    const undoable = !id.startsWith("p-");
-    state.cache.hidden[id] = { action: action, at: at.getTime(), title: title, undoable: undoable };
-    state.sheet = null;
+  function rememberSeen() {
+    if (!c.doc) return;
+    c.seen = {};
+    arr(c.doc.items).forEach((i) => { if (i && i.id) c.seen[i.id] = 1; });
     save();
-    showToast(DID[action] || "Saved", undoable ? id : null);
-    return enqueue(() => append(state.token, "inbox/ticks.json", "ticks",
-                                { id: id, title: title, action: action, at: at.toISOString() }))
-      .catch((e) => { delete state.cache.hidden[id]; save(); problem(e); });
-  }
-  function undo(id) {
-    const mark = state.cache.hidden[id];
-    if (!mark) return Promise.resolve();
-    delete state.cache.hidden[id];
-    state.toast = null;
-    save();
-    render();
-    return enqueue(() => append(state.token, "inbox/ticks.json", "ticks",
-                                { id: id, title: mark.title, action: "undo", at: new Date().toISOString() }))
-      .catch((e) => { state.cache.hidden[id] = mark; save(); problem(e); });
-  }
-  function addNote(text, input) {
-    const clean = str(text).replace(/\s+/g, " ").trim().slice(0, 300);
-    if (!clean) return Promise.resolve();
-    const at = new Date();
-    const note = { text: clean, at: at.getTime() };
-    state.cache.notes.push(note);
-    save();
-    if (input) input.value = "";
-    showToast("Added. On your list after the next run.", null);
-    return enqueue(() => append(state.token, "inbox/capture.json", "captures", { text: clean, at: at.toISOString() }))
-      .catch((e) => {
-        state.cache.notes = state.cache.notes.filter((n) => n !== note);
-        save();
-        if (input && !input.value) input.value = clean;
-        problem(e);
-      });
   }
   async function connect(value) {
     const t = str(value).trim();
@@ -193,23 +292,59 @@
     state.busy = true; state.setupError = "";
     render();
     try {
-      const fresh = await fetchToday(t);
+      c.doc = await fetchDoc(t);
       store.set(K_TOKEN, t);
       state.token = t;
-      state.cache.today = fresh;
       state.badToken = false; state.error = ""; state.lastRefresh = Date.now();
       save();
     } catch (e) {
-      state.setupError = e.code === 401 || e.code === 403 ? "GitHub refused this key. Copy it again and retry."
+      state.setupError = e.code === 401 || e.code === 403 ? "That key was refused. Copy it again and retry."
         : e.code === 404 ? "This key cannot see the stardate repository."
         : e.code === 0 ? "No connection. Try again." : str(e.message);
     }
     state.busy = false;
     render();
+    pump();
   }
   function removeKey() {
     store.del(K_TOKEN);
-    state.token = null; state.badToken = false; state.confirmRemove = false; state.setupError = "";
+    state.token = null; state.badToken = false; state.sheet = null; state.setupError = "";
+    render();
+  }
+  function setLook(look) {
+    store.set(K_LOOK, look);
+    document.documentElement.setAttribute("data-look", look);
+    paintChrome();
+    render();
+  }
+  function paintChrome() {
+    const bg = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+    document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute("content", bg));
+  }
+  // ---------- notifications (offered only when a key is configured) ----------
+  function canPush() { return !!VAPID && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window; }
+  async function togglePush() {
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      if (c.push) {
+        const sub = await reg.pushManager.getSubscription();
+        if (sub) await sub.unsubscribe();
+        c.push = false;
+        enqueue({ kind: "put", path: "inbox/push.json", doc: { subscription: null, at: new Date().toISOString() } });
+      } else {
+        const perm = await Notification.requestPermission();
+        if (perm !== "granted") { state.pushNote = "Blocked. Turn them on in iPhone Settings, under Notifications, Stardate."; render(); return; }
+        const pad = "=".repeat((4 - (VAPID.length % 4)) % 4);
+        const key = Uint8Array.from(atob((VAPID + pad).replace(/-/g, "+").replace(/_/g, "/")), (ch) => ch.charCodeAt(0));
+        const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+        c.push = true;
+        enqueue({ kind: "put", path: "inbox/push.json", doc: { subscription: sub.toJSON(), at: new Date().toISOString() } });
+      }
+      state.pushNote = "";
+    } catch (e) {
+      state.pushNote = "Notifications could not be turned on from this phone.";
+    }
+    save();
     render();
   }
 
@@ -223,86 +358,516 @@
       else if (v === true) n.setAttribute(k, "");
       else if (v !== false && v !== null && v !== undefined) n.setAttribute(k, v);
     }
-    const add = (c) => {
-      if (Array.isArray(c)) c.forEach(add);
-      else if (c !== null && c !== undefined && c !== false) n.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+    const add = (x) => {
+      if (Array.isArray(x)) x.forEach(add);
+      else if (x !== null && x !== undefined && x !== false) n.appendChild(typeof x === "string" ? document.createTextNode(x) : x);
     };
     for (let i = 2; i < arguments.length; i++) add(arguments[i]);
     return n;
   }
+  const btn = (label, cls, fn, extra) => h("button", Object.assign({ class: "btn " + (cls || ""), type: "button", onclick: fn }, extra), label);
   let toastTimer = null;
   function showToast(text, undoId) {
-    state.toast = { text: text, undoId: undoId };
+    state.toast = { text: text, undoId: undoId, n: Date.now() };
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { state.toast = null; render(); }, 6000);
     render();
   }
-  function ageHours(t) {
-    const ms = t ? Date.parse(t.updated_at) : NaN;
-    return isNaN(ms) ? 999 : (Date.now() - ms) / 3600000;
+  const clock = (ms) => new Date(ms).toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit" }).replace(/\./g, "").toUpperCase();
+  function lastRun(doc) {
+    const ms = doc ? Date.parse(doc.updated_at) : NaN;
+    if (isNaN(ms)) return null;
+    const hours = (Date.now() - ms) / 3600000, d = new Date(ms);
+    return { ms: ms, hours: hours, text: (D.iso(d) === D.iso(new Date()) ? "" : D.short(d) + " ") + clock(ms) };
   }
-  function stamp(t) {
-    const ms = t ? Date.parse(t.updated_at) : NaN;
-    if (isNaN(ms)) return "No list yet";
-    const d = new Date(ms);
-    const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    return "Updated " + (ageHours(t) < 20 ? time : d.toLocaleDateString([], { weekday: "short" }) + " " + time);
+  function healthLine(M) {
+    const run = lastRun(c.doc);
+    if (state.badToken) return { text: "Key expired · tap to fix", cls: "bad" };
+    if (state.loading) return { text: "Checking…", cls: "" };
+    if (c.queue.length && state.stuck) return { text: c.queue.length + (c.queue.length === 1 ? " change" : " changes") + " waiting to send", cls: "warn" };
+    if (c.queue.length && state.queueSince && Date.now() - state.queueSince > 2000) return { text: "Saving…", cls: "" };
+    if (!run) return { text: "No list yet", cls: "" };
+    if (run.hours > STALE_HOURS) return { text: "Last run " + run.text + " · out of date", cls: "warn" };
+    if (state.offline) return { text: "Offline · list from " + run.text, cls: "warn" };
+    return { text: "Last run " + run.text + " ✓", cls: "" };
   }
-  function meta(item) {
-    const parts = [];
-    if (AREA[item.area]) parts.push(h("span", { class: "dot a-" + item.area }), h("span", null, AREA[item.area]));
-    const when = str(item.when);
-    if (when) parts.push(h("span", { class: "when" + (HOT[when] ? " hot" : "") }, (parts.length ? "· " : "") + when));
+  function money(a) { const t = str(a).replace(/\s*CAD$/i, "").trim(); return /\$/.test(t) ? t : "$" + t; }
+  function metaLine(i, o) {
+    o = o || {};
+    const parts = [], push = (node) => { if (parts.length) parts.push(h("span", { class: "sep" })); parts.push(node); };
+    if (o.lead) push(h("span", null, o.lead));
+    if (i.bucket === "snoozed" && i.show_on && !o.noDue) push(h("span", { class: "due" }, "Back " + (D.dueLabel(i.show_on, new Date()) || { text: "" }).text));
+    else if (!o.noDue) {
+      const due = D.dueLabel(i.due, new Date());
+      if (due) push(h("span", { class: "due " + due.tone }, due.text));
+    }
+    if (!i.private) {
+      if (!o.noProject) {
+        const name = i.project || AREA[i.area];
+        if (name) push(h("span", { class: "proj" }, h("span", { class: "dot a-" + str(i.area) }), name));
+      }
+      const pill = i.options && !i.answer ? "Decide" : i.draft ? (i.bucket === "waiting" ? "Nudge ready" : "Draft ready") : "";
+      if (i.amount && !(pill && parts.length > 2)) push(h("span", { class: "amt" }, money(i.amount)));
+      if (pill) push(h("span", { class: "pill" }, pill));
+    }
+    if (i.local) push(h("span", null, "Sorted at the next run"));
     return parts.length ? h("span", { class: "m" }, parts) : null;
   }
-  function row(item) {
-    const title = str(item.title);
-    return h("div", { class: "row", "data-id": str(item.id) },
-      h("button", { class: "tick", type: "button", "aria-label": "Done: " + title, onclick: () => act(item, "done") }, h("span")),
-      h("button", { class: "body", type: "button", onclick: () => { state.sheet = { item: item, confirm: false }; render(); } },
-        h("span", { class: "t" }, title), meta(item)));
+  function titleNode(i) {
+    return h("span", { class: "t" }, state.fresh[i.id] && !i.local ? h("span", { class: "new", title: "New" }) : null,
+             i.private ? icon("lock", 14) : null, str(i.title));
   }
-  function section(title, items, emptyText) {
-    if (!items.length && !emptyText) return [];
-    return [h("h2", null, title),
-            h("div", { class: "card" }, items.length ? items.map(row) : h("div", { class: "empty" }, emptyText))];
+  function itemRow(i, o) {
+    o = o || {};
+    const openIt = () => { state.sheet = { kind: "item", id: i.id }; render(); };
+    const lead = o.wait
+      ? h("div", { class: "count" + ((i.age || 0) >= 14 ? " w14" : (i.age || 0) >= 7 ? " w7" : "") }, h("b", null, str(i.age || 0)), h("small", null, (i.age || 0) === 1 ? "day" : "days"))
+      : h("button", { class: "tick", type: "button", "aria-label": (pending[i.id] ? "Undo done: " : "Done: ") + str(i.title), onclick: () => tick(i) },
+          h("span", { class: "ring" }, icon("check", 16)));
+    return h("div", { class: "row" + (pending[i.id] ? " ticking" : "") + (o.one ? " one" : ""), "data-id": str(i.id) }, lead,
+             h("button", { class: "body", type: "button", onclick: openIt }, titleNode(i), metaLine(i, o)),
+             i.pinned ? h("span", { class: "pin", title: "Pinned" }, icon("pin", 16)) : null);
   }
-  function folded(key, title, items) {
-    if (!items.length) return [];
-    const open = !!state.open[key];
-    return [h("h2", null, h("button", { type: "button", "aria-expanded": open ? "true" : "false",
-                                        onclick: () => { state.open[key] = !open; render(); } },
-                            title + " (" + items.length + ")", h("span", { class: "chev" }, open ? "–" : "+"))),
-            open ? h("div", { class: "card" }, items.map(row)) : null];
+  function apptRow(a, M) {
+    const inner = [h("div", { class: "time" }, h("b", null, a.when ? D.time(a.when) : "All day")), h("span", { class: "bar a-" + str(a.area) }),
+                   h("span", { class: "body" }, h("span", { class: "t one" }, str(a.title)), a.prep ? h("span", { class: "m" }, h("span", { class: "pill" }, "Prep")) : null)];
+    const plainRow = a.title === "Work appointment";
+    return h(plainRow ? "div" : "button", { class: "row appt", "data-id": str(a.id), type: plainRow ? null : "button",
+                                           onclick: plainRow ? null : () => { state.sheet = { kind: "appt", id: a.id }; render(); } }, inner);
   }
-  function sheetView() {
-    const s = state.sheet;
-    if (!s) return null;
-    const item = s.item, isCal = str(item.id).startsWith("cal-");
-    const close = () => { state.sheet = null; render(); };
-    const btn = (label, cls, fn) => h("button", { class: "btn " + cls, type: "button", onclick: fn }, label);
-    let kids;
-    if (s.confirm) {
-      kids = [h("h3", null, "Stop showing this?"), h("p", { class: "sub" }, "It will not be raised again."),
-              btn("Stop showing", "danger", () => act(item, "dismiss")), btn("Cancel", "", close)];
-    } else {
-      kids = [h("h3", null, str(item.title)), h("p", { class: "sub" }, [AREA[item.area], str(item.when)].filter(Boolean).join(" · ")),
-              btn("Done", "primary", () => act(item, "done"))];
-      if (isCal) kids.push(btn("Hide for today", "", () => act(item, "dismiss")));
-      else kids.push(btn("Tomorrow", "", () => act(item, "tomorrow")),
-                     btn("Not relevant, stop showing", "", () => { s.confirm = true; render(); }),
-                     btn("Wrong: not mine or bad info", "danger", () => act(item, "wrong")));
-      kids.push(btn("Cancel", "", close));
+  function planRow(b) {
+    const on = b.status === "accepted", placed = b.status === "on_calendar";
+    return h("div", { class: "row plan", "data-id": str(b.id) },
+      h("div", { class: "time" }, h("b", null, D.time(b.start).replace(/ [AP]M/, "") + "–" + D.time(b.end))),
+      h("span", { class: "body" }, h("span", { class: "t one" }, str(b.title)),
+        h("span", { class: "m" }, placed ? "On your calendar" : on ? "On your calendar after the next run" : "Suggested")),
+      placed ? null : h("button", { class: "pillbtn trail" + (on ? " on" : ""), type: "button", "aria-pressed": on ? "true" : "false",
+                                    onclick: () => (on ? undo(b.id) : act(b, "accept")) }, h("span", null, on ? icon("check", 14) : null, on ? "Added" : "Add")));
+  }
+  const group = (rows, cls) => (rows.length ? h("div", { class: "group " + (cls || "") }, rows) : null);
+  const sec = (text, cls, trailing) => h("h2", { class: "sec " + (cls || "") }, h("span", null, text), trailing || null);
+  function disclosure(key, label, body) {
+    const open = !!c.open[key];
+    return [h("button", { class: "disc", type: "button", "aria-expanded": open ? "true" : "false",
+                          onclick: () => { c.open[key] = !open; save(); render(); } }, icon("chevron", 16), label),
+            open ? body() : null];
+  }
+
+  // ---------- the five views ----------
+  function viewToday(M) {
+    const out = [];
+    const run = lastRun(c.doc);
+    if (state.badToken) out.push(h("div", { class: "banner bad", role: "alert" }, "Your key has expired. Nothing new can load.", h("div", null, btn("Enter a new key", "", removeKey))));
+    else if (run && run.hours > STALE_HOURS) {
+      out.push(h("div", { class: "banner", role: "alert" }, "This list is out of date. The last run was " + new Date(run.ms).toLocaleDateString("en-CA", { weekday: "long" }) + " at " + clock(run.ms) + ".",
+                 h("div", null, btn("Try again", "", refresh))));
+    } else if (state.error && !state.offline) out.push(h("div", { class: "banner" }, c.doc ? "The list could not be refreshed. Showing the last good one." : state.error));
+    if (M.health.problem) out.push(h("div", { class: "banner" }, "The last run reported: " + str(M.health.problem) + ". Something may be missing."));
+
+    if (M.doc.note) {
+      const open = !!state.noteOpen, long = str(M.doc.note).length > 220;
+      out.push(h("div", { class: "note" + (long && !open ? " clamp" : "") }, h("p", null, str(M.doc.note)),
+                 long ? h("button", { class: "linkish", type: "button", onclick: () => { state.noteOpen = !open; render(); } }, open ? "Less" : "More") : null));
     }
-    return h("div", { class: "scrim", onclick: (e) => { if (e.target === e.currentTarget) close(); } },
-             h("div", { class: "sheet", role: "dialog", "aria-modal": "true" }, kids));
+    const cards = [];
+    if (M.interview.length && c.later !== M.today) cards.push(["Getting started", "A few quick questions so I show you the right things.", null,
+      [btn("Start", "primary", () => { state.sheet = { kind: "q", set: "interview", idx: 0 }; render(); }), btn("Later", "", () => { c.later = M.today; save(); render(); })]]);
+    if (M.review || M.questions.length) {
+      const s = (M.review && M.review.stats) || {}, total = (s.done || 0) + (s.dismissed || 0) + (s.wrong || 0) + (s.tomorrow || 0);
+      const body = (M.review && M.review.text) || (total ? (s.done || 0) + " of " + total + " handled this week" : "Your week in review.");
+      if (M.questions.length || (M.review && c.open["rv:" + M.review.week_ending] !== true)) {
+        cards.push(["Sunday review", body + (M.questions.length ? " " + M.questions.length + (M.questions.length === 1 ? " quick question." : " quick questions.") : ""),
+          total ? (s.done || 0) / total : null,
+          [M.questions.length ? btn("Start", "primary", () => { state.sheet = { kind: "q", set: "questions", idx: 0 }; render(); })
+                              : btn("Got it", "", () => { c.open["rv:" + M.review.week_ending] = true; save(); render(); })]]);
+      }
+    }
+    M.proposals.forEach((p) => cards.push(["Suggested rule", "“" + str(p.text) + "”", null,
+      [btn("Approve", "primary", () => act(p, "approve")), btn("No thanks", "", () => act(p, "reject"))], p.id]));
+    if (cards.length) {
+      const k = cards[0];
+      out.push(h("div", { class: "card", "data-id": k[4] || null }, h("div", { class: "over" }, h("span", null, k[0]), cards.length > 1 ? h("span", null, "1 of " + cards.length) : null),
+                 h("p", null, k[1]), k[2] !== null && k[2] !== undefined ? h("div", { class: "meter" }, meter(k[2])) : null, h("div", { class: "actions" }, k[3])));
+    }
+    if (!c.doc) { out.push(h("div", { class: "empty" }, state.error && !state.loading ? state.error : "No list yet. The first one arrives after the next run.")); return out; }
+    const todays = M.appts.filter((a) => a.date === M.today);
+    const plan = M.plan.filter((b) => b.date >= M.today);
+    if (!M.needs.length && !todays.length && !plan.length && !M.yours.length) {
+      out.push(h("div", { class: "allclear" }, icon("done", 40), h("h2", null, "All clear."), h("p", null, "Nothing needs you today.")));
+    } else {
+      out.push(sec("Needs you"));
+      out.push(M.needs.length ? group(M.needs.map((i) => itemRow(i))) : h("div", { class: "empty" }, "Nothing needs you right now."));
+    }
+    if (todays.length) out.push(sec("Today's appointments"), group(todays.map((a) => apptRow(a, M))));
+    if (plan.length) {
+      const open = plan.filter((b) => b.status === "proposed");
+      const label = plan[0].date === M.today ? "Suggested plan" : "Suggested plan · " + D.short(D.parseIso(plan[0].date));
+      out.push(sec(label, "", open.length > 1 ? h("button", { class: "linkish", type: "button", onclick: () => open.forEach((b) => act(b, "accept")) }, "Add all") : null),
+               group(plan.map(planRow)));
+    }
+    if (M.yours.length) out.push(sec("Added by you"), group(M.yours.map((i) => itemRow(i))));
+    if (M.later.length) out.push(h("div", { class: "sec" }), disclosure("later", "Later (" + M.later.length + ")", () => group(M.later.map((i) => itemRow(i)))));
+    return out;
   }
-  function toastView() {
-    const t = state.toast;
-    if (!t) return null;
-    return h("div", { class: "toast", role: "status" }, h("span", null, t.text),
-             t.undoId ? h("button", { type: "button", onclick: () => undo(t.undoId) }, "Undo") : null);
+  function meter(share) {
+    const i = h("i");
+    i.style.setProperty("width", Math.round(Math.max(0, Math.min(1, share)) * 100) + "%");
+    return i;
   }
+  function viewWeek(M) {
+    const out = [], start = D.startOf(M.now), days = [];
+    const dated = M.all.filter((i) => i.bucket !== "snoozed" && i.due);
+    const late = dated.filter((i) => i.due < M.today);
+    for (let n = 0; n < 14; n++) {
+      const d = D.addDays(start, n), key = D.iso(d);
+      days.push({ d: d, key: key, appts: M.appts.filter((a) => a.date === key), due: dated.filter((i) => i.due.slice(0, 10) === key),
+                  back: M.snoozed.filter((i) => i.show_on === key) });
+    }
+    out.push(h("div", { class: "strip", role: "group", "aria-label": "Next 14 days" }, days.map((x, n) => {
+      const count = x.due.length + x.back.length, isLate = n === 0 && late.length > 0;
+      const cls = isLate || count ? "l" + Math.min(3, Math.max(1, count)) + (isLate ? " late" : "") : x.appts.length ? "only" : "";
+      return h("button", { class: "cell" + (n === 0 ? " now" : ""), type: "button", "aria-label": D.full(x.d) + ": " + (count + (isLate ? late.length : 0)) + " due, " + x.appts.length + " appointments",
+                           onclick: () => { const el = document.getElementById("day-" + x.key); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); } },
+               h("span", { class: "wd" }, D.short(x.d).slice(0, 1)), h("span", { class: "dn" }, str(x.d.getDate())), h("span", { class: "load " + cls }, h("i")));
+    })));
+    if (late.length) out.push(sec("Overdue (" + late.length + ")", "late"), group(late.map((i) => itemRow(i, { one: true })), "laterule"));
+    let quiet = [];
+    const flush = () => {
+      if (!quiet.length) return;
+      const a = quiet[0].d, b = quiet[quiet.length - 1].d;
+      out.push(h("div", { class: "quiet" }, (quiet.length === 1 ? D.full(a) : D.short(a) + " " + a.getDate() + " – " + D.full(b)) + " · nothing due"));
+      quiet = [];
+    };
+    days.forEach((x, n) => {
+      if (!x.appts.length && !x.due.length && !x.back.length && n > 0) { quiet.push(x); return; }
+      flush();
+      out.push(h("div", { class: "dayhead" + (n === 0 ? " now" : ""), id: "day-" + x.key }, (n === 0 ? "Today · " : n === 1 ? "Tomorrow · " : "") + D.full(x.d)));
+      const rows = x.appts.map((a) => apptRow(a, M)).concat(x.due.map((i) => itemRow(i, { one: true, noDue: true })),
+                                                             x.back.map((i) => itemRow(i, { one: true, noDue: true, lead: "Back on your list" })));
+      out.push(rows.length ? group(rows) : h("div", { class: "quiet" }, "Nothing due today."));
+    });
+    flush();
+    const horizon = D.iso(D.addDays(start, 13));
+    const after = dated.filter((i) => i.due.slice(0, 10) > horizon).sort((a, b) => (a.due < b.due ? -1 : 1));
+    if (after.length) out.push(h("div", { class: "sec" }), disclosure("after", "After " + D.dayMonth(D.addDays(start, 13)) + " (" + after.length + ")", () => group(after.map((i) => itemRow(i, { one: true })))));
+    if (!late.length && !after.length && days.every((x) => !x.appts.length && !x.due.length && !x.back.length)) out.push(h("div", { class: "empty" }, "Nothing in the next 14 days."));
+    return out;
+  }
+  function projects(M) {
+    const map = {};
+    M.all.forEach((i) => {
+      const name = i.private ? "Other" : i.project || AREA[i.area] || "Other";
+      const g = map[name] || (map[name] = { name: name, area: i.area, items: [], late: 0, next: null, named: !!i.project });
+      g.items.push(i);
+      if (i.due && i.bucket !== "snoozed") {
+        if (i.due < M.today) g.late++;
+        if (!g.next || i.due < g.next) g.next = i.due;
+      }
+    });
+    return Object.keys(map).map((k) => map[k]).sort((a, b) =>
+      (b.late > 0) - (a.late > 0) || (a.next || "9").localeCompare(b.next || "9") || b.items.length - a.items.length || a.name.localeCompare(b.name));
+  }
+  function viewProjects(M) {
+    const groups = projects(M);
+    if (!groups.length) return [h("div", { class: "empty" }, "No projects yet. They appear as your list fills up.")];
+    const rows = [];
+    groups.forEach((g) => {
+      const key = "p:" + g.name, open = !!c.open[key];
+      const due = g.next ? D.dueLabel(g.next, M.now) : null;
+      rows.push(h("button", { class: "row proj", type: "button", "aria-expanded": open ? "true" : "false", "data-project": g.name,
+                              onclick: () => { c.open[key] = !open; save(); render(); } },
+        h("span", { class: "lead" }, h("span", { class: "dot a-" + str(g.area) })),
+        h("span", { class: "body" }, h("span", { class: "t" }, g.name),
+          h("span", { class: "m" }, h("span", null, g.items.length + " open"), h("span", { class: "sep" }),
+            due ? h("span", { class: "due " + due.tone }, "next " + due.text) : h("span", null, "nothing dated"))),
+        icon("chevron", 16)));
+      if (open) {
+        const order = (i) => (i.due && i.due < M.today ? "0" : i.due ? "1" + i.due : "2");
+        g.items.slice().sort((a, b) => order(a).localeCompare(order(b))).forEach((i) =>
+          rows.push(h("div", { class: "nested" }, itemRow(i, { noProject: true, lead: i.bucket === "waiting" ? "Waiting " + (i.age || 0) + (i.age === 1 ? " day" : " days") : "" }))));
+      }
+    });
+    return [group(rows)];
+  }
+  function viewWaiting(M) {
+    if (!M.waiting.length) return [h("div", { class: "empty" }, "Nobody owes you anything.")];
+    return [group(M.waiting.map((i) => itemRow(i, { wait: true, noDue: !i.due, lead: i.private ? "" : str(i.who) })))];
+  }
+  function viewDone(M) {
+    const out = [], start = D.startOf(M.now);
+    const localDone = Object.keys(c.marks).filter((id) => c.marks[id].hide === "done" && !M.done.some((d) => d.id === id))
+      .map((id) => ({ id: id, title: c.marks[id].title, date: D.iso(new Date(c.marks[id].at)), how: "done", local: true }));
+    const done = localDone.concat(M.done.filter((d) => d.how === "done" && !(c.marks[d.id] && !c.marks[d.id].hide && c.marks[d.id].at)));
+    const bars = [];
+    let max = 1;
+    for (let n = 6; n >= 0; n--) {
+      const d = D.addDays(start, -n), k = D.iso(d), count = done.filter((x) => x.date === k).length;
+      max = Math.max(max, count);
+      bars.push({ d: d, count: count, now: n === 0 });
+    }
+    out.push(h("div", { class: "progress" }, h("div", null, h("div", { class: "big" }, str(done.length)), h("div", { class: "cap" }, "done this week")),
+      h("div", { class: "bars", "aria-hidden": "true" }, bars.map((b) => {
+        const i = h("i");
+        i.style.setProperty("--h", Math.max(3, Math.round((b.count / max) * 40)) + "px");
+        return h("div", { class: "barcol" + (b.now ? " now" : "") }, i, h("span", null, D.short(b.d).slice(0, 1)));
+      }))));
+    if (!done.length) out.push(h("div", { class: "empty" }, "Nothing ticked off yet this week."));
+    let last = "";
+    const rows = [];
+    done.forEach((x) => {
+      if (x.date !== last) {
+        last = x.date;
+        const n = D.daysBetween(D.parseIso(x.date) || M.now, M.now);
+        rows.push(h("div", { class: "dayhead" }, n === 0 ? "Today" : n === 1 ? "Yesterday" : D.full(D.parseIso(x.date) || M.now)));
+      }
+      rows.push(h("div", { class: "row finished", "data-id": str(x.id) }, h("span", { class: "lead" }, icon("done", 20)),
+                  h("span", { class: "body" }, h("span", { class: "t" }, str(x.title))),
+                  x.local ? h("button", { class: "undo trail", type: "button", onclick: () => undo(x.id) }, "Undo") : null));
+    });
+    out.push(rows);
+    const other = Object.keys(c.marks).filter((id) => (c.marks[id].hide === "dismiss" || c.marks[id].hide === "wrong" || c.marks[id].when) && c.marks[id].title);
+    if (other.length) {
+      out.push(h("div", { class: "sec" }), disclosure("other", "Other changes (" + other.length + ")", () => group(other.map((id) => {
+        const m = c.marks[id];
+        return h("div", { class: "row finished", "data-id": id }, h("span", { class: "lead" }),
+                 h("span", { class: "body" }, h("span", { class: "t" }, str(m.title)),
+                   h("span", { class: "m" }, m.hide === "dismiss" ? "Won't show again" : m.hide === "wrong" ? "Marked as wrong" : "Moved to " + D.full(D.parseIso(m.when) || M.now))),
+                 h("button", { class: "undo trail", type: "button", onclick: () => undo(id) }, "Undo"));
+      }))));
+    }
+    return out;
+  }
+
+  // ---------- sheets ----------
+  function closeSheet() { state.sheet = null; render(); }
+  function sheetItem(M, s) {
+    const i = find(M, s.id);
+    if (!i) return null;
+    const body = [];
+    body.push(h("div", { class: "over" }, i.private ? "Private" : [h("span", { class: "dot a-" + str(i.area) }), i.project || AREA[i.area] || ""]));
+    body.push(h("h3", { tabindex: "-1" }, str(i.private ? "Private item" : i.what || i.title)));
+    const due = D.dueLabel(i.due, M.now);
+    if (i.private) {
+      body.push(h("p", { class: "why" }, "Details are kept off this screen."));
+      if (due) body.push(h("dl", { class: "facts" }, h("dt", null, "Due"), h("dd", null, D.full(D.parseIso(i.due)) + " · " + due.text.toLowerCase())));
+    } else {
+      if (i.why) body.push(h("p", { class: "why" }, str(i.why)));
+      const facts = [];
+      const fact = (k, v) => { if (v) facts.push(h("dt", null, k), h("dd", null, v)); };
+      fact("Due", due ? D.full(D.parseIso(i.due)) + " · " + due.text.toLowerCase() + (i.due_text && !i.typed ? " (as written: " + i.due_text + ")" : "") : "");
+      if (i.bucket === "snoozed" && i.show_on) fact("Back on", D.full(D.parseIso(i.show_on) || M.now));
+      fact("Amount", i.amount ? str(i.amount) : "");
+      fact(i.bucket === "waiting" ? "From" : "People", i.who && i.who !== "Luca" ? str(i.who) : "");
+      if (i.bucket === "waiting") fact("Waiting", (i.age || 0) + (i.age === 1 ? " day" : " days"));
+      fact("Project", i.project ? str(i.project) : "");
+      fact("Source", i.local ? "Added by you, just now" : str(i.source));
+      if (i.on_calendar) fact("Calendar", "A reminder is on your calendar");
+      if (facts.length) body.push(h("dl", { class: "facts" }, facts));
+      if (i.draft) {
+        body.push(h("div", { class: "inset" }, h("h4", null, i.bucket === "waiting" ? "Nudge ready in Gmail" : "Draft reply ready in Gmail"), h("p", null, str(i.draft.subject)),
+                    h("a", { class: "btn", href: "https://mail.google.com/mail/u/0/#drafts", target: "_blank", rel: "noopener noreferrer" }, "Open Gmail")));
+      }
+      if (i.options) {
+        body.push(h("div", { class: "inset" }, h("h4", null, "Your call"), arr(i.options).map((o) =>
+          h("button", { class: "opt" + (i.answer === o.key ? " on" : ""), type: "button", "aria-pressed": i.answer === o.key ? "true" : "false",
+                        onclick: () => act(i, "answer", o.key, "Noted: " + str(o.label)) }, h("b", null, str(o.label)), o.effect ? h("span", null, str(o.effect)) : null)),
+          i.answer ? h("p", { class: "setnote" }, "Noted. The next run acts on it.") : null));
+      }
+    }
+    let foot;
+    if (s.mode === "date") {
+      const sat = ((6 - M.now.getDay() + 7) % 7) || 7, mon = ((8 - M.now.getDay()) % 7) || 7;
+      const pick = h("input", { type: "date", min: D.iso(D.addDays(M.now, 1)), "aria-label": "Other date",
+                                onchange: (e) => { if (D.parseIso(e.target.value)) act(i, "date", e.target.value); } });
+      foot = [h("div", { class: "chips" },
+                h("button", { class: "chip", type: "button", onclick: () => act(i, "date", D.iso(D.addDays(M.now, sat))) }, "Sat"),
+                h("button", { class: "chip", type: "button", onclick: () => act(i, "date", D.iso(D.addDays(M.now, mon))) }, "Mon"),
+                h("button", { class: "chip", type: "button", onclick: () => act(i, "date", D.iso(D.addDays(M.now, 7))) }, "In a week"),
+                h("label", { class: "chip rel" }, icon("calendar", 14), "Other date", pick)),
+              btn("Cancel", "text", () => { s.mode = null; render(); })];
+    } else if (s.mode === "wrong") {
+      foot = [btn("Not mine", "block", () => act(i, "wrong", "not mine")), btn("Wrong date or amount", "block", () => act(i, "wrong", "wrong details")),
+              btn("Already done", "block", () => act(i, "done")), btn("Cancel", "text", () => { s.mode = null; render(); })];
+    } else {
+      foot = [btn(i.bucket === "waiting" ? "Received" : "Done", "primary block tall", () => act(i, "done", null, i.bucket === "waiting" ? SAID.received : null)),
+              h("div", { class: "btnrow" }, btn("Tomorrow", "", () => act(i, "tomorrow")), btn("Pick a date", "", () => { s.mode = "date"; render(); }),
+                btn(i.pinned ? "Unpin" : "Pin", "", () => act(i, i.pinned ? "unpin" : "pin"))),
+              h("div", { class: "btnrow split" }, btn("Not relevant", "text", () => act(i, "dismiss")), btn("Wrong", "text", () => { s.mode = "wrong"; render(); }))];
+    }
+    return { label: str(i.title), body: body, foot: foot };
+  }
+  function sheetAppt(M, s) {
+    const a = M.appts.find((x) => x.id === s.id);
+    if (!a) return null;
+    const body = [h("div", { class: "over" }, h("span", { class: "dot a-" + str(a.area) }), AREA[a.area] || "Appointment"),
+                  h("h3", { tabindex: "-1" }, str(a.title)),
+                  h("dl", { class: "facts" }, h("dt", null, "When"), h("dd", null, D.full(D.parseIso(a.date)) + (a.when ? " · " + D.time(a.when) : " · all day")),
+                    a.prep && a.prep.with ? [h("dt", null, "With"), h("dd", null, str(a.prep.with))] : null)];
+    if (a.prep) {
+      const key = a.date + "|" + a.title, ticks = c.prep[key] || {};
+      const bring = arr(a.prep.bring), got = bring.filter((b, n) => ticks[n]).length;
+      body.push(h("div", { class: "inset" }, h("h4", null, "Before the meeting" + (bring.length ? " · " + got + " of " + bring.length : "")),
+        a.prep.note ? h("p", null, str(a.prep.note)) : null,
+        bring.map((b, n) => h("button", { class: "checkrow" + (ticks[n] ? " on" : ""), type: "button", "aria-pressed": ticks[n] ? "true" : "false",
+                                          onclick: () => { ticks[n] = !ticks[n]; c.prep[key] = ticks; save(); render(); } },
+                              h("span", { class: "box" }, icon("check", 14)), h("span", null, str(b))))));
+      const related = arr(a.prep.items).map((id) => find(M, id)).filter(Boolean);
+      if (related.length) body.push(h("div", { class: "inset" }, h("h4", null, "Open with them"), related.map((i) =>
+        h("button", { class: "checkrow", type: "button", onclick: () => { state.sheet = { kind: "item", id: i.id }; render(); } }, icon("chevron", 14), h("span", null, str(i.title))))));
+    }
+    return { label: str(a.title), body: body, foot: [btn("Hide for today", "block", () => act(a, "dismiss", null, "Hidden for the day"))] };
+  }
+  function sheetSettings(M) {
+    const look = document.documentElement.getAttribute("data-look") || "paper";
+    const run = lastRun(c.doc), sched = arr(M.health.schedule);
+    const hm = ("0" + M.now.getHours()).slice(-2) + ":" + ("0" + M.now.getMinutes()).slice(-2);
+    const next = sched.find((t) => t > hm) || sched[0];
+    const body = [h("h3", { tabindex: "-1" }, "Settings"),
+      h("div", { class: "setrow" }, h("div", null, h("b", null, "Look"), h("small", null, "Light and dark follow your phone."))),
+      h("div", { class: "tiles" }, LOOKS.map((l) => h("button", { class: "tile" + (look === l[0] ? " on" : ""), type: "button", "aria-pressed": look === l[0] ? "true" : "false",
+                                                                 onclick: () => setLook(l[0]) }, h("span", { class: "mini " + l[0] }, h("i"), h("i"), h("i")), l[1])))];
+    if (canPush()) {
+      body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Notifications"), h("small", null, state.pushNote || "A nudge when something new needs you.")),
+                  h("button", { class: "switch", type: "button", role: "switch", "aria-checked": c.push ? "true" : "false", "aria-label": "Notifications", onclick: togglePush })));
+    }
+    body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Status"),
+      h("small", null, run ? "Last run " + run.text + (next ? " · next about " + D.time(next) : "") : "No list yet"),
+      h("small", null, state.lastRefresh ? "List loaded " + clock(state.lastRefresh) : ""),
+      c.queue.length ? h("small", null, c.queue.length + " waiting to send") : null)));
+    body.push(h("div", { class: "setrow" }, s_confirm(), null));
+    return { label: "Settings", body: body, foot: [btn("Close", "block", closeSheet)] };
+  }
+  function s_confirm() {
+    const s = state.sheet;
+    if (s.confirm) {
+      return h("div", null, h("small", null, "The app will ask for it again."),
+               h("div", { class: "btnrow" }, btn("Remove", "danger", removeKey), btn("Keep", "", () => { s.confirm = false; render(); })));
+    }
+    return btn("Remove the key from this phone", "danger text", () => { s.confirm = true; render(); });
+  }
+  function sheetQuestions(M, s) {
+    const list = M[s.set] || [];
+    const q = list[s.idx];
+    if (!q) {
+      return { label: "Questions", body: [h("h3", { tabindex: "-1" }, "That's everything. Thanks.")], foot: [btn("Close", "primary block", closeSheet)] };
+    }
+    const input = h("input", { class: "field", type: "text", maxlength: "120", placeholder: "Or type your answer", "aria-label": "Your answer", enterkeyhint: "done" });
+    const answer = (v) => { const t = str(v).trim(); if (t) act(q, "answer", t, "Noted"); };
+    return { label: "Questions", key: q.id,
+      body: [h("div", { class: "over" }, s.set === "interview" ? "Getting started" : "Sunday review"), h("p", { class: "qtext", tabindex: "-1" }, str(q.text)),
+             arr(q.choices).map((ch) => h("button", { class: "opt", type: "button", onclick: () => answer(ch) }, h("b", null, str(ch)))),
+             h("form", { onsubmit: (e) => { e.preventDefault(); answer(input.value); } }, input),
+             h("div", { class: "steps", "aria-hidden": "true" }, list.slice(0, 12).map((x, n) => h("i", { class: n === s.idx ? "on" : "" })))],
+      foot: [h("div", { class: "btnrow" }, btn("Skip", "text", () => { s.idx++; render(); }), btn("Close", "text", closeSheet))] };
+  }
+  let sheetKey = null;
+  function paintSheet(M) {
+    const s = state.sheet;
+    const made = !s ? null : s.kind === "item" ? sheetItem(M, s) : s.kind === "appt" ? sheetAppt(M, s) : s.kind === "settings" ? sheetSettings(M) : sheetQuestions(M, s);
+    if (!made) { if (s) state.sheet = null; sheetKey = null; shell.sheet.replaceChildren(); return; }
+    const key = s.kind + "|" + (s.id || "") + "|" + (made.key || "");
+    const content = [h("div", { class: "grab" }), h("button", { class: "sheet-x", type: "button", "aria-label": "Close", onclick: closeSheet }, h("span", null, icon("close", 16))),
+                     h("div", { class: "sheet-body" }, made.body), h("div", { class: "sheet-foot" }, made.foot)];
+    const old = shell.sheet.querySelector(".sheet");
+    if (old && sheetKey === key) {
+      // Same sheet, new content: keep the scroll position and anything being typed.
+      const y = old.querySelector(".sheet-body") ? old.querySelector(".sheet-body").scrollTop : 0;
+      const typed = Array.from(old.querySelectorAll("input")).map((n) => ({ value: n.value, focus: n === document.activeElement }));
+      old.replaceChildren.apply(old, content);
+      old.querySelector(".sheet-body").scrollTop = y;
+      Array.from(old.querySelectorAll("input")).forEach((n, k) => {
+        if (!typed[k] || n.type === "date") return;
+        n.value = typed[k].value;
+        if (typed[k].focus) n.focus({ preventScroll: true });
+      });
+      return;
+    }
+    sheetKey = key;
+    const sheet = h("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": made.label }, content);
+    shell.sheet.replaceChildren(h("div", { class: "scrim", onclick: (e) => { if (e.target === e.currentTarget) closeSheet(); } }, sheet));
+    const focus = sheet.querySelector("[tabindex='-1']");
+    if (focus) focus.focus({ preventScroll: true });
+  }
+
+  // ---------- capture and search (their fields are built once, so typing is never interrupted) ----------
+  function openCapture() {
+    state.capture = true;
+    let dropped = false, found = null;
+    const input = h("input", { type: "text", placeholder: "Add a to-do", "aria-label": "Add a to-do", maxlength: "300", autocomplete: "off",
+                               autocapitalize: "sentences", enterkeyhint: "done" });
+    const chips = h("div", { class: "chiprow", "aria-live": "polite" });
+    const dupes = h("div", { class: "dupes" });
+    const sendBtn = h("button", { class: "send", type: "submit", "aria-label": "Add", disabled: true }, icon("send", 20));
+    const paint = () => {
+      const text = input.value;
+      found = dropped ? null : D.readDate(text, new Date());
+      sendBtn.disabled = !text.trim();
+      chips.replaceChildren(found
+        ? h("button", { class: "chip", type: "button", "aria-label": "Remove the date " + D.full(D.parseIso(found.date)), onclick: () => { dropped = true; paint(); input.focus(); } },
+            icon("calendar", 14), D.full(D.parseIso(found.date)), " ×")
+        : document.createTextNode(dropped ? "No date" : "Try: call Marc Friday"));
+      const q = D.plain(text.trim());
+      const M = model();
+      const same = q.length >= 3 ? M.all.filter((i) => !i.private && D.plain(str(i.what || i.title)).indexOf(q) >= 0).slice(0, 2) : [];
+      dupes.replaceChildren.apply(dupes, same.length ? [h("div", null, "Already on your list")].concat(same.map((i) =>
+        h("button", { type: "button", onclick: () => { closeCapture(); state.sheet = { kind: "item", id: i.id }; render(); } }, str(i.title)))) : []);
+    };
+    const close = () => closeCapture();
+    const bar = h("div", { class: "capture" }, h("div", { class: "in" }, dupes, chips,
+      h("form", { onsubmit: (e) => {
+        e.preventDefault();
+        if (addMine(input.value, found ? found.date : null, found ? found.words : "")) { input.value = ""; dropped = false; paint(); input.focus(); }
+      } }, input, sendBtn)));
+    const scrim = h("div", { class: "scrim", onclick: (e) => { if (e.target === e.currentTarget) close(); } });
+    input.addEventListener("input", paint);
+    input.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+    shell.capture.replaceChildren(scrim, bar);
+    paint();
+    input.focus();
+    render();
+  }
+  function closeCapture() { state.capture = false; shell.capture.replaceChildren(); render(); }
+  function openSearch() {
+    state.search = true;
+    const input = h("input", { type: "search", placeholder: "Search your list", "aria-label": "Search your list", autocomplete: "off", enterkeyhint: "search" });
+    const results = h("div", { class: "results" });
+    const close = () => { state.search = false; shell.search.replaceChildren(); render(); };
+    const mark = (text, q) => {
+      const at = q ? D.plain(text).indexOf(q) : -1;
+      return at < 0 || D.plain(text).length !== text.length ? [text] : [text.slice(0, at), h("mark", null, text.slice(at, at + q.length)), text.slice(at + q.length)];
+    };
+    const paint = () => {
+      const q = D.plain(input.value.trim()), M = model();
+      if (!q) { results.replaceChildren(h("div", { class: "empty" }, "Type a name, a place or an amount.")); return; }
+      const hit = (i) => (i.private ? "private".indexOf(q) === 0 : D.plain([i.title, i.what, i.who, i.project, i.amount, i.why].map(str).join(" ")).indexOf(q) >= 0);
+      const row = (i) => h("button", { class: "row", type: "button", "data-id": str(i.id), onclick: () => { close(); state.sheet = { kind: "item", id: i.id }; render(); } },
+                           h("span", { class: "body" }, h("span", { class: "t one" }, mark(str(i.title), q)), metaLine(i)));
+      const open = M.all.filter((i) => i.bucket !== "waiting" && hit(i)), waiting = M.waiting.filter(hit);
+      const done = M.done.filter((d) => D.plain(str(d.title)).indexOf(q) >= 0);
+      const out = [];
+      if (open.length) out.push(sec("Open"), group(open.map(row)));
+      if (waiting.length) out.push(sec("Waiting"), group(waiting.map(row)));
+      if (done.length) out.push(sec("Done"), group(done.map((d) => h("div", { class: "row finished" }, h("span", { class: "lead" }, icon("done", 20)),
+                                                                     h("span", { class: "body" }, h("span", { class: "t" }, mark(str(d.title), q)))))));
+      if (!out.length) out.push(h("div", { class: "empty" }, "Nothing matches “" + input.value.trim() + "”."));
+      results.replaceChildren.apply(results, flat(out));
+    };
+    input.addEventListener("input", paint);
+    input.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+    shell.search.replaceChildren(h("div", { class: "search", role: "dialog", "aria-label": "Search" },
+      h("div", { class: "top" }, h("form", { onsubmit: (e) => { e.preventDefault(); input.blur(); } }, input, btn("Cancel", "text", close))), results));
+    paint();
+    input.focus();
+  }
+  function flat(x) {
+    const out = [];
+    (function push(v) { if (Array.isArray(v)) v.forEach(push); else if (v) out.push(v); })(x);
+    return out;
+  }
+
+  // ---------- the frame ----------
+  const root = document.getElementById("app");
+  let shell = null;
   function setupView() {
     const input = h("input", { type: "password", placeholder: "Paste the key here", autocomplete: "off", autocapitalize: "off",
                                spellcheck: "false", "aria-label": "GitHub key" });
@@ -310,89 +875,95 @@
       h("h1", null, "Stardate"),
       h("p", null, "Paste your key once. It stays on this phone and only opens your own list."),
       h("form", { onsubmit: (e) => { e.preventDefault(); connect(input.value); } }, input,
-        h("button", { class: "btn primary", type: "submit", disabled: state.busy }, state.busy ? "Checking…" : "Connect")),
+        h("button", { class: "btn primary block tall", type: "submit", disabled: state.busy }, state.busy ? "Checking…" : "Connect")),
       state.setupError ? h("p", { class: "err", role: "alert" }, state.setupError) : null);
   }
-
-  const root = document.getElementById("app");
-  let shell = null;
   function buildShell() {
-    const input = h("input", { type: "text", placeholder: "Add a to-do…", "aria-label": "Add a to-do", maxlength: "300",
-                               autocomplete: "off", enterkeyhint: "done" });
-    shell = { header: h("header"), main: h("main"), layer: h("div"),
-              bar: h("div", { class: "addbar" },
-                     h("form", { onsubmit: (e) => { e.preventDefault(); addNote(input.value, input); } }, input,
-                       h("button", { type: "submit", "aria-label": "Add" }, "+"))) };
-    root.replaceChildren(shell.header, shell.main, shell.bar, shell.layer);
+    shell = { compact: h("div", { class: "compact", "aria-hidden": "true" }), header: h("header", { class: "hdr" }), main: h("main"),
+              tabs: h("nav", { class: "tabbar", "aria-label": "Views" }), fab: h("button", { class: "fab", type: "button", "aria-label": "Add a to-do", onclick: openCapture }, icon("plus", 24)),
+              sheet: h("div"), capture: h("div"), search: h("div"), toast: h("div") };
+    shell.page = h("div", null, shell.compact, shell.header, shell.main, shell.tabs, shell.fab);
+    root.replaceChildren(shell.page, shell.sheet, shell.capture, shell.search, shell.toast);
+  }
+  function goTab(tab) {
+    if (tab === state.tab) { window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+    state.scroll[state.tab] = window.scrollY;
+    state.tab = tab;
+    render();
+    window.scrollTo(0, state.scroll[tab] || 0);
   }
   function render() {
     if (!state.token) { shell = null; root.replaceChildren(setupView()); return; }
     if (!shell) buildShell();
-    const c = state.cache, t = c.today;
-    const visible = (list) => arr(list).filter((i) => i && i.id && !c.hidden[str(i.id)]);
-    const top = visible(t && t.items);
-    const needs = top.filter((i) => !str(i.id).startsWith("cal-"));
-    const cal = top.filter((i) => str(i.id).startsWith("cal-"));
-    const more = visible(t && t.more), waiting = visible(t && t.waiting);
-    const proposals = arr(t && t.proposals).filter((p) => p && p.id && !c.hidden[str(p.id)]);
-
-    const headline = !t ? "Stardate" : needs.length === 0 ? "Nothing needs you"
-      : needs.length + (needs.length === 1 ? " thing needs you" : " things need you");
+    const M = model(), tab = state.tab;
+    const lateCount = M.all.filter((i) => i.bucket !== "snoozed" && i.due && i.due < M.today).length;
+    const titles = {
+      today: [M.now.toLocaleDateString("en-CA", { weekday: "long", day: "numeric", month: "long" }),
+              !c.doc ? "Stardate" : M.needs.length === 0 ? "Nothing needs you" : M.needs.length + (M.needs.length === 1 ? " thing needs you" : " things need you")],
+      week: [D.dayMonth(M.now) + " – " + D.dayMonth(D.addDays(M.now, 13)), "Next 14 days"],
+      projects: [(() => { const n = projects(M).length; return n + " with something open"; })(), "Projects"],
+      waiting: [(() => { const n = new Set(M.waiting.map((i) => i.who || i.id)).size; return n === 0 ? "Nothing outstanding" : n + (n === 1 ? " person owes" : " people owe") + " you something"; })(), "Waiting on others"],
+      done: ["Last 7 days", "Done"],
+    }[tab];
+    const hl = healthLine(M);
+    shell.compact.textContent = titles[1];
     shell.header.replaceChildren(
-      h("div", { class: "titles" },
-        h("div", { class: "date" }, new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })),
-        h("h1", null, headline),
-        h("div", { class: "stamp" }, stamp(t) + (more.length ? " · " + more.length + " later" : ""))),
-      h("button", { class: "round" + (state.loading ? " spin" : ""), type: "button", "aria-label": "Refresh", onclick: refresh }, "↻"));
-
-    const kids = [];
-    if (state.badToken) {
-      kids.push(h("div", { class: "banner warn" }, "GitHub refused your key. It may have expired. ",
-                  h("button", { class: "btn", type: "button", onclick: removeKey }, "Enter a new key")));
-    } else if (state.error) {
-      kids.push(h("div", { class: "banner" + (t ? "" : " warn") }, t ? "Could not refresh (" + state.error + "). Showing the last list." : state.error));
+      h("div", { class: "titles" }, h("div", { class: "over" }, titles[0]), h("h1", { class: "title" }, titles[1]),
+        h("button", { class: "health " + hl.cls, type: "button", "aria-label": hl.text + ". Tap to refresh.", onclick: () => (state.badToken ? removeKey() : refresh()) }, hl.text)),
+      h("button", { class: "icon-btn", type: "button", "aria-label": "Search", onclick: openSearch }, icon("search", 24)),
+      h("button", { class: "icon-btn", type: "button", "aria-label": "Settings", onclick: () => { state.sheet = { kind: "settings" }; render(); } }, icon("more", 24)));
+    const view = tab === "today" ? viewToday(M) : tab === "week" ? viewWeek(M) : tab === "projects" ? viewProjects(M) : tab === "waiting" ? viewWaiting(M) : viewDone(M);
+    shell.main.setAttribute("data-view", tab);
+    shell.main.replaceChildren.apply(shell.main, flat(view));
+    shell.tabs.replaceChildren(h("div", { class: "in" }, TABS.map((t) =>
+      h("button", { class: "tab" + (t[0] === tab ? " on" : ""), type: "button", "aria-current": t[0] === tab ? "page" : null, "data-tab": t[0], onclick: () => goTab(t[0]) },
+        icon(t[0], 24), h("span", null, t[1]),
+        t[0] === "today" && M.needs.length && tab !== "today" ? h("span", { class: "badge", "aria-label": M.needs.length + " need you" }, str(M.needs.length)) : null,
+        t[0] === "week" && lateCount ? h("span", { class: "alert", "aria-label": "Something is late" }) : null))));
+    shell.fab.classList.toggle("up", !!state.toast);
+    shell.fab.classList.toggle("hide", state.capture);
+    paintSheet(M);
+    const busy = !!state.sheet || state.capture || state.search;
+    if (busy) shell.page.setAttribute("inert", ""); else shell.page.removeAttribute("inert");
+    const t = state.toast;
+    if (!t) shell.toast.replaceChildren();
+    else if (shell.toast.getAttribute("data-n") !== str(t.n)) {
+      shell.toast.setAttribute("data-n", str(t.n));
+      shell.toast.replaceChildren(h("div", { class: "toast" + (busy ? " top" : ""), role: "status" }, h("span", null, t.text),
+        t.undoId ? h("button", { type: "button", onclick: () => undo(t.undoId) }, "Undo") : null, h("i", { class: "drain" })));
     }
-    if (t && ageHours(t) > STALE_HOURS) {
-      kids.push(h("div", { class: "banner warn" }, "This list is out of date. The last run was " + stamp(t).replace("Updated ", "") + "."));
-    }
-    if (proposals.length) {
-      kids.push(h("h2", null, "Proposed rules"), h("div", { class: "card" }, proposals.map((p) =>
-        h("div", { class: "proposal", "data-id": str(p.id) }, h("p", null, str(p.text)),
-          h("div", { class: "pair" },
-            h("button", { class: "btn primary", type: "button", onclick: () => act(p, "approve") }, "Approve"),
-            h("button", { class: "btn", type: "button", onclick: () => act(p, "reject") }, "Reject"))))));
-    }
-    kids.push(section("Needs you", needs, t ? "Nothing needs you." : "No list loaded yet."));
-    kids.push(section("On the calendar", cal));
-    if (c.notes.length) {
-      kids.push(h("h2", null, "Added by you"), h("div", { class: "card" }, c.notes.map((n) =>
-        h("div", { class: "row plain" }, h("div", { class: "body" }, h("span", { class: "t" }, str(n.text)),
-          h("span", { class: "m" }, "On your list after the next run"))))));
-    }
-    kids.push(folded("more", "Later", more));
-    kids.push(folded("waiting", "Waiting on others", waiting));
-    const ticked = Object.keys(c.hidden).filter((id) => c.hidden[id] && c.hidden[id].title && c.hidden[id].undoable !== false);
-    if (ticked.length) {
-      kids.push(h("h2", null, "Ticked"), h("div", { class: "card" }, ticked.map((id) =>
-        h("div", { class: "row plain done" }, h("div", { class: "body" }, h("span", { class: "t" }, str(c.hidden[id].title)),
-          h("span", { class: "m" }, DID[c.hidden[id].action] || "")),
-          h("button", { class: "undo", type: "button", onclick: () => undo(id) }, "Undo")))));
-    }
-    kids.push(h("footer", null, h("button", { type: "button", onclick: () => {
-      if (state.confirmRemove) removeKey(); else { state.confirmRemove = true; render(); }
-    } }, state.confirmRemove ? "Tap again to remove the key" : "Remove the key from this phone")));
-    const flat = [];
-    (function push(x) { if (Array.isArray(x)) x.forEach(push); else if (x) flat.push(x); })(kids);
-    shell.main.replaceChildren.apply(shell.main, flat);
-    shell.layer.replaceChildren.apply(shell.layer, [sheetView(), toastView()].filter(Boolean));
+    if (navigator.setAppBadge) { try { if (M.needs.length) navigator.setAppBadge(M.needs.length); else navigator.clearAppBadge(); } catch (e) {} }
   }
 
   // ---------- start ----------
+  paintChrome();
   render();
   refresh();
+  pump();
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && Date.now() - state.lastRefresh > 60000) refresh();
+    if (document.visibilityState === "visible") { pump(); if (Date.now() - state.lastRefresh > 60000) refresh(); else render(); }
+    else { rememberSeen(); state.fresh = {}; }
   });
-  setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 5 * 60000);
+  window.addEventListener("online", () => { pump(); refresh(); });
+  window.addEventListener("scroll", () => { if (shell) shell.compact.classList.toggle("show", window.scrollY > 84); }, { passive: true });
+  if (window.matchMedia) {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    if (mq.addEventListener) mq.addEventListener("change", paintChrome);
+  }
+  if (window.visualViewport) {
+    const kb = () => {
+      const v = window.visualViewport, gap = Math.max(0, window.innerHeight - v.height - v.offsetTop);
+      document.documentElement.style.setProperty("--kb", gap + "px");
+      if (shell) shell.capture.querySelectorAll(".capture").forEach((el) => el.classList.toggle("kb", gap > 80));
+    };
+    window.visualViewport.addEventListener("resize", kb);
+    window.visualViewport.addEventListener("scroll", kb);
+  }
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.sheet) closeSheet(); });
+  setInterval(() => { if (document.visibilityState === "visible") { pump(); refresh(); } }, 5 * 60000);
+  if (!c.seen && c.doc) rememberSeen();
+  if (c.push && canPush()) {
+    navigator.serviceWorker.ready.then((reg) => reg.pushManager.getSubscription()).then((sub) => { if (!sub) { c.push = false; save(); } }).catch(() => {});
+  }
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 })();
