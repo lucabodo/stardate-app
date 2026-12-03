@@ -1,7 +1,7 @@
 // Keeps the app's own files on the phone so it opens without a connection, and shows the
 // notifications Luca switched on. It never touches requests to GitHub: the list always comes
 // straight from there.
-const CACHE = "stardate-shell-v5";
+const CACHE = "stardate-shell-v6";
 const SHELL = ["./", "index.html", "style.css", "look.js", "dates.js", "icons.js", "app.js", "manifest.webmanifest",
                "icon-180.png", "icon-192.png"];
 
@@ -21,17 +21,17 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== self.location.origin) return;
   // Newest version when online, the saved copy when not.
-  e.respondWith(
-    fetch(e.request)
-      .then((r) => {
-        if (r.ok) {
-          const copy = r.clone();
-          caches.open(CACHE).then((c) => c.put(e.request, copy));
-        }
-        return r;
-      })
-      .catch(() => caches.match(e.request, { ignoreSearch: true }).then((r) => r || caches.match("index.html")))
-  );
+  const saved = () => caches.match(e.request, { ignoreSearch: true }).then((r) => r || caches.match("index.html"));
+  const live = fetch(e.request).then((r) => {
+    if (r.ok) {
+      const copy = r.clone();
+      caches.open(CACHE).then((c) => c.put(e.request, copy));
+    }
+    return r;
+  });
+  // A weak signal must not leave a blank screen: after 3 seconds, open the saved copy if there is one.
+  const slow = new Promise((done) => setTimeout(done, 3000)).then(saved).then((r) => r || live);
+  e.respondWith(Promise.race([live, slow]).catch(saved));
 });
 
 // A notification carries a short title and line, nothing else. Every push shows one (iOS requires it).

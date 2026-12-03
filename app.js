@@ -43,10 +43,13 @@
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
     try {
-      return await fetch(API + path, Object.assign({ cache: "no-store", signal: ctl.signal }, init, {
+      const r = await fetch(API + path, Object.assign({ cache: "no-store", signal: ctl.signal }, init, {
         headers: Object.assign({ Authorization: "Bearer " + token, Accept: "application/vnd.github+json",
                                  "X-GitHub-Api-Version": "2022-11-28" }, init && init.headers),
       }));
+      // Read the whole answer inside the time limit: a reply that stalls half-way counts as no connection.
+      const text = await r.text();
+      return { status: r.status, ok: r.ok, headers: r.headers, text: async () => text, json: async () => JSON.parse(text) };
     } catch (e) {
       throw fail(0, "No connection");
     } finally {
@@ -121,10 +124,14 @@
       try {
         await send(state.token, job);
         c.queue.shift();
+        // The grace period counts from when GitHub got it, not from when he tapped (he may have been offline).
+        const sent = job.entry && job.entry.id;
+        if (sent && c.marks[sent]) c.marks[sent].at = Date.now();
+        c.mine.forEach((n) => { if (n && n.id === sent) n.at = Date.now(); });
         state.stuck = false;
         save();
       } catch (e) {
-        if (e.code === 0 || e.code === 429 || e.code >= 500) { state.stuck = true; break; } // keep it and try again later
+        if (typeof e.code !== "number" || e.code === 0 || e.code === 429 || e.code >= 500) { state.stuck = true; break; } // keep it and try again later
         c.queue.shift();
         if (e.code === 401 || e.code === 403) state.badToken = true;
         rollback(job);
@@ -264,8 +271,10 @@
       const cut = isNaN(published) ? 0 : published - GRACE_MS;
       const ids = {};
       arr(fresh.items).forEach((i) => { if (i && i.id) ids[i.id] = true; });
-      Object.keys(c.marks).forEach((id) => { if (!c.marks[id] || !(c.marks[id].at > cut)) delete c.marks[id]; });
-      c.mine = c.mine.filter((n) => n && !ids[n.id] && n.at > cut);   // once a run has seen it, the list speaks for it
+      const waiting = {};   // not yet on GitHub: no run can have seen it
+      c.queue.forEach((j) => { if (j && j.entry && j.entry.id) waiting[j.entry.id] = true; });
+      Object.keys(c.marks).forEach((id) => { if (!waiting[id] && (!c.marks[id] || !(c.marks[id].at > cut))) delete c.marks[id]; });
+      c.mine = c.mine.filter((n) => n && !ids[n.id] && (waiting[n.id] || n.at > cut));   // once a run has seen it, the list speaks for it
       if (c.seen && c.doc) arr(fresh.items).forEach((i) => { if (i && i.id && !c.seen[i.id]) state.fresh[i.id] = true; });
       c.doc = fresh;
       state.error = ""; state.offline = false; state.badToken = false;
