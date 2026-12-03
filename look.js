@@ -7,4 +7,8 @@
     if (saved === "paper" || saved === "daylight" || saved === "graphite") look = saved;
   } catch (e) {}
   document.documentElement.setAttribute("data-look", look);
+  // Light unless he asked the app to follow the phone's dark mode.
+  var mode = "light";
+  try { if (localStorage.getItem("stardate.mode") === "auto") mode = "auto"; } catch (e) {}
+  document.documentElement.setAttribute("data-mode", mode);
 })();

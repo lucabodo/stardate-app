@@ -723,9 +723,16 @@
     const hm = ("0" + M.now.getHours()).slice(-2) + ":" + ("0" + M.now.getMinutes()).slice(-2);
     const next = sched.find((t) => t > hm) || sched[0];
     const body = [h("h3", { tabindex: "-1" }, "Settings"),
-      h("div", { class: "setrow" }, h("div", null, h("b", null, "Look"), h("small", null, "Light and dark follow your phone."))),
+      h("div", { class: "setrow" }, h("div", null, h("b", null, "Look"), h("small", null, "Always light, unless you switch on the option below."))),
       h("div", { class: "tiles" }, LOOKS.map((l) => h("button", { class: "tile" + (look === l[0] ? " on" : ""), type: "button", "aria-pressed": look === l[0] ? "true" : "false",
                                                                  onclick: () => setLook(l[0]) }, h("span", { class: "mini " + l[0] }, h("i"), h("i"), h("i")), l[1])))];
+    const auto = document.documentElement.getAttribute("data-mode") === "auto";
+    body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Dark at night"), h("small", null, "Go dark when your phone does.")),
+      h("button", { class: "switch", type: "button", role: "switch", "aria-checked": auto ? "true" : "false", "aria-label": "Dark at night", onclick: () => {
+        store.set("stardate.mode", auto ? "light" : "auto");
+        document.documentElement.setAttribute("data-mode", auto ? "light" : "auto");
+        paintChrome(); render();
+      } })));
     if (canPush()) {
       body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Notifications"), h("small", null, state.pushNote || "A nudge when something new needs you.")),
                   h("button", { class: "switch", type: "button", role: "switch", "aria-checked": c.push ? "true" : "false", "aria-label": "Notifications", onclick: togglePush })));

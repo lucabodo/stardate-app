@@ -61,7 +61,7 @@ html { font-size: 17px; font: -apple-system-body; -webkit-text-size-adjust: 100%
   --shadow-raised: 0 0 0 1px #E3E4E8, 0 16px 48px rgba(14,15,18,.18);
 }
 @media (prefers-color-scheme: dark) {
-  :root, :root[data-look="paper"] {
+  :root[data-mode="auto"], :root[data-mode="auto"][data-look="paper"] {
     --bg: #151310; --surface: #1D1A16; --surface-raised: #27231E;
     --text: #F0EBE0; --text-2: #B8B0A2; --text-3: #9A9284;
     --hairline: #37322A; --control: #857E70;
@@ -74,7 +74,7 @@ html { font-size: 17px; font: -apple-system-body; -webkit-text-size-adjust: 100%
     --scrim: rgba(0,0,0,.60); --shadow: none;
     --shadow-raised: 0 0 0 1px #37322A, 0 -12px 40px rgba(0,0,0,.50);
   }
-  :root[data-look="daylight"] {
+  :root[data-mode="auto"][data-look="daylight"] {
     --bg: #000000; --surface: #1C1C1E; --surface-raised: #2C2C2E;
     --text: #F5F5F7; --text-2: #B4B4BD; --text-3: #9A9AA4;
     --hairline: #38383C; --control: #7C7C86;
@@ -85,7 +85,7 @@ html { font-size: 17px; font: -apple-system-body; -webkit-text-size-adjust: 100%
     --scrim: rgba(0,0,0,.60); --shadow: none;
     --shadow-raised: 0 0 0 1px #38383C, 0 -8px 32px rgba(0,0,0,.60);
   }
-  :root[data-look="graphite"] {
+  :root[data-mode="auto"][data-look="graphite"] {
     --bg: #0C0D10; --surface: #131418; --surface-raised: #1C1E24;
     --text: #ECEDEF; --text-2: #A9ADB7; --text-3: #8A8F9A;
     --hairline: #2A2D35; --control: #767B86;
