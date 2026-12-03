@@ -19,6 +19,7 @@
     calendar: ["M5 5h14a2 2 0 012 2v11a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2z", "M3 10h18M8 3v4M16 3v4"],
     send: ["M12 19V5M6 11l6-6 6 6"],
     back: ["M15 6l-6 6 6 6"],
+    refresh: ["M20 12a8 8 0 11-2.3-5.6", "M20 4v5h-5"],
   };
   function icon(name, size) {
     const svg = document.createElementNS(NS, "svg");

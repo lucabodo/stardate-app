@@ -1,7 +1,7 @@
 "use strict";
 // Sets the chosen look before the first paint, so the app never flashes the wrong colours.
 (function () {
-  var look = "paper";
+  var look = "daylight";
   try {
     var saved = localStorage.getItem("stardate.look");
     if (saved === "paper" || saved === "daylight" || saved === "graphite") look = saved;

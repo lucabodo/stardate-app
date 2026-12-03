@@ -433,3 +433,5 @@ button.row { width: 100%; }
 .row.plan .time { width: 6.6rem; }
 .row.plan .time b { font-size: .882rem; }
 .toast.top { bottom: auto; top: calc(env(safe-area-inset-top) + 10px); }
+.health .ic { margin-left: 6px; opacity: .7; }
+.m .who { flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; }

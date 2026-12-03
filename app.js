@@ -11,7 +11,7 @@
   const AREA = { real_estate: "Real estate", home: "Home", money: "Money", companies_tax: "Companies and tax",
                  family: "Family", health: "Health", car: "Car", work_admin: "Work admin" };
   const TABS = [["today", "Today"], ["week", "Week"], ["projects", "Projects"], ["waiting", "Waiting"], ["done", "Done"]];
-  const LOOKS = [["paper", "Paper"], ["daylight", "Daylight"], ["graphite", "Graphite"]];
+  const LOOKS = [["daylight", "Daylight"], ["paper", "Paper"], ["graphite", "Graphite"]];
   const HIDES = { done: 1, dismiss: 1, wrong: 1, approve: 1, reject: 1, answered: 1 };
 
   const str = (v) => (v === null || v === undefined ? "" : String(v));
@@ -402,8 +402,10 @@
       if (due) push(h("span", { class: "due " + due.tone }, due.text));
     }
     if (!i.private) {
+      const who = !o.lead && !o.wait && i.who && i.who !== "Luca" && !i.typed ? str(i.who).split(/[,(]/)[0].trim().slice(0, 22) : "";
+      if (who) push(h("span", { class: "who" }, who + (i.kind === "reply" && !i.due && i.age >= 2 ? ", " + i.age + " days" : "")));
       if (!o.noProject) {
-        const name = i.project || AREA[i.area];
+        const name = i.project || (who ? "" : AREA[i.area]);
         if (name) push(h("span", { class: "proj" }, h("span", { class: "dot a-" + str(i.area) }), name));
       }
       const pill = i.options && !i.answer ? "Decide" : i.draft ? (i.bucket === "waiting" ? "Nudge ready" : "Draft ready") : "";
@@ -484,11 +486,12 @@
     }
     M.proposals.forEach((p) => cards.push(["Suggested rule", "“" + str(p.text) + "”", null,
       [btn("Approve", "primary", () => act(p, "approve")), btn("No thanks", "", () => act(p, "reject"))], p.id]));
-    if (cards.length) {
+    const cardNode = () => {
+      if (!cards.length) return null;
       const k = cards[0];
-      out.push(h("div", { class: "card", "data-id": k[4] || null }, h("div", { class: "over" }, h("span", null, k[0]), cards.length > 1 ? h("span", null, "1 of " + cards.length) : null),
-                 h("p", null, k[1]), k[2] !== null && k[2] !== undefined ? h("div", { class: "meter" }, meter(k[2])) : null, h("div", { class: "actions" }, k[3])));
-    }
+      return h("div", { class: "card", "data-id": k[4] || null }, h("div", { class: "over" }, h("span", null, k[0]), cards.length > 1 ? h("span", null, "1 of " + cards.length) : null),
+                 h("p", null, k[1]), k[2] !== null && k[2] !== undefined ? h("div", { class: "meter" }, meter(k[2])) : null, h("div", { class: "actions" }, k[3]));
+    };
     if (!c.doc) { out.push(h("div", { class: "empty" }, state.error && !state.loading ? state.error : "No list yet. The first one arrives after the next run.")); return out; }
     const todays = M.appts.filter((a) => a.date === M.today);
     const plan = M.plan.filter((b) => b.date >= M.today);
@@ -498,6 +501,7 @@
       out.push(sec("Needs you"));
       out.push(M.needs.length ? group(M.needs.map((i) => itemRow(i))) : h("div", { class: "empty" }, "Nothing needs you right now."));
     }
+    out.push(cardNode());
     if (todays.length) out.push(sec("Today's appointments"), group(todays.map((a) => apptRow(a, M))));
     if (plan.length) {
       const open = plan.filter((b) => b.status === "proposed");
@@ -571,7 +575,9 @@
     const groups = projects(M);
     if (!groups.length) return [h("div", { class: "empty" }, "No projects yet. They appear as your list fills up.")];
     const rows = [];
-    groups.forEach((g) => {
+    const named = groups.filter((g) => g.named), rest = groups.filter((g) => !g.named);
+    named.concat(rest).forEach((g, n) => {
+      if (n === named.length && named.length) rows.push(h("div", { class: "dayhead" }, "Everything else, by area"));
       const key = "p:" + g.name, open = !!c.open[key];
       const due = g.next ? D.dueLabel(g.next, M.now) : null;
       rows.push(h("button", { class: "row proj", type: "button", "aria-expanded": open ? "true" : "false", "data-project": g.name,
@@ -718,7 +724,7 @@
     return { label: str(a.title), body: body, foot: [btn("Hide for today", "block", () => act(a, "dismiss", null, "Hidden for the day"))] };
   }
   function sheetSettings(M) {
-    const look = document.documentElement.getAttribute("data-look") || "paper";
+    const look = document.documentElement.getAttribute("data-look") || "daylight";
     const run = lastRun(c.doc), sched = arr(M.health.schedule);
     const hm = ("0" + M.now.getHours()).slice(-2) + ":" + ("0" + M.now.getMinutes()).slice(-2);
     const next = sched.find((t) => t > hm) || sched[0];
@@ -916,7 +922,7 @@
     shell.compact.textContent = titles[1];
     shell.header.replaceChildren(
       h("div", { class: "titles" }, h("div", { class: "over" }, titles[0]), h("h1", { class: "title" }, titles[1]),
-        h("button", { class: "health " + hl.cls, type: "button", "aria-label": hl.text + ". Tap to refresh.", onclick: () => (state.badToken ? removeKey() : refresh()) }, hl.text)),
+        h("button", { class: "health " + hl.cls, type: "button", "aria-label": hl.text + ". Tap to refresh.", onclick: () => (state.badToken ? removeKey() : refresh()) }, hl.text, state.badToken ? null : icon("refresh", 14))),
       h("button", { class: "icon-btn", type: "button", "aria-label": "Search", onclick: openSearch }, icon("search", 24)),
       h("button", { class: "icon-btn", type: "button", "aria-label": "Settings", onclick: () => { state.sheet = { kind: "settings" }; render(); } }, icon("more", 24)));
     const view = tab === "today" ? viewToday(M) : tab === "week" ? viewWeek(M) : tab === "projects" ? viewProjects(M) : tab === "waiting" ? viewWaiting(M) : viewDone(M);
@@ -939,6 +945,7 @@
       shell.toast.replaceChildren(h("div", { class: "toast" + (busy ? " top" : ""), role: "status" }, h("span", null, t.text),
         t.undoId ? h("button", { type: "button", onclick: () => undo(t.undoId) }, "Undo") : null, h("i", { class: "drain" })));
     }
+    if (state.newVersion && !busy && !pumping && !Object.keys(pending).length && !state.reloading) { state.reloading = true; location.reload(); }
     if (navigator.setAppBadge) { try { if (M.needs.length) navigator.setAppBadge(M.needs.length); else navigator.clearAppBadge(); } catch (e) {} }
   }
 
@@ -972,5 +979,14 @@
   if (c.push && canPush()) {
     navigator.serviceWorker.ready.then((reg) => reg.pushManager.getSubscription()).then((sub) => { if (!sub) { c.push = false; save(); } }).catch(() => {});
   }
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  // A new version of the app installs itself: the page reloads once, when nothing is open, and nothing is lost
+  // because everything he did is already saved on the phone.
+  if ("serviceWorker" in navigator) {
+    const had = !!navigator.serviceWorker.controller;
+    let reg = null;
+    navigator.serviceWorker.register("sw.js").then((r) => { reg = r; }).catch(() => {});
+    navigator.serviceWorker.addEventListener("controllerchange", () => { if (had) { state.newVersion = true; render(); } });
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && reg) reg.update().catch(() => {}); });
+    setInterval(() => { if (reg && document.visibilityState === "visible") reg.update().catch(() => {}); }, 30 * 60000);
+  }
 })();
