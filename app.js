@@ -566,12 +566,15 @@
     if (!late.length && !after.length && days.every((x) => !x.appts.length && !x.due.length && !x.back.length)) out.push(h("div", { class: "empty" }, "Nothing in the next 14 days."));
     return out;
   }
+  // Areas are the folders (Real estate, Home…); a named project is a subfolder of its area.
   function projects(M) {
     const map = {};
     M.all.forEach((i) => {
-      const name = i.private ? "Other" : i.project || AREA[i.area] || "Other";
-      const g = map[name] || (map[name] = { name: name, area: i.area, items: [], late: 0, next: null, named: !!i.project });
+      const name = i.private ? "Other" : AREA[i.area] || "Other";
+      const g = map[name] || (map[name] = { name: name, area: i.private ? "" : i.area, items: [], late: 0, next: null, subs: {} });
       g.items.push(i);
+      const sub = i.private ? "" : str(i.project);
+      (g.subs[sub] || (g.subs[sub] = [])).push(i);
       if (i.due && i.bucket !== "snoozed") {
         if (i.due < M.today) g.late++;
         if (!g.next || i.due < g.next) g.next = i.due;
@@ -584,22 +587,25 @@
     const groups = projects(M);
     if (!groups.length) return [h("div", { class: "empty" }, "No projects yet. They appear as your list fills up.")];
     const rows = [];
-    const named = groups.filter((g) => g.named), rest = groups.filter((g) => !g.named);
-    named.concat(rest).forEach((g, n) => {
-      if (n === named.length && named.length) rows.push(h("div", { class: "dayhead" }, "Everything else, by area"));
+    const order = (i) => (i.due && i.due < M.today ? "0" : i.due ? "1" + i.due : "2");
+    groups.forEach((g) => {
       const key = "p:" + g.name, open = !!c.open[key];
       const due = g.next ? D.dueLabel(g.next, M.now) : null;
+      const names = Object.keys(g.subs).filter((n) => n).sort();
       rows.push(h("button", { class: "row proj", type: "button", "aria-expanded": open ? "true" : "false", "data-project": g.name,
                               onclick: () => { c.open[key] = !open; save(); render(); } },
         h("span", { class: "lead" }, h("span", { class: "dot a-" + str(g.area) })),
         h("span", { class: "body" }, h("span", { class: "t" }, g.name),
-          h("span", { class: "m" }, h("span", null, g.items.length + " open"), h("span", { class: "sep" }),
+          h("span", { class: "m" }, h("span", null, g.items.length + " open"),
+            names.length ? [h("span", { class: "sep" }), h("span", null, names.join(", "))] : null, h("span", { class: "sep" }),
             due ? h("span", { class: "due " + due.tone }, "next " + due.text) : h("span", null, "nothing dated"))),
         icon("chevron", 16)));
       if (open) {
-        const order = (i) => (i.due && i.due < M.today ? "0" : i.due ? "1" + i.due : "2");
-        g.items.slice().sort((a, b) => order(a).localeCompare(order(b))).forEach((i) =>
-          rows.push(h("div", { class: "nested" }, itemRow(i, { noProject: true, lead: i.bucket === "waiting" ? "Waiting " + (i.age || 0) + (i.age === 1 ? " day" : " days") : "" }))));
+        names.concat(g.subs[""] ? [""] : []).forEach((n) => {
+          if (names.length) rows.push(h("div", { class: "nested subhead", "data-sub": n || "other" }, (n || "Other") + " · " + g.subs[n].length));
+          g.subs[n].slice().sort((a, b) => order(a).localeCompare(order(b))).forEach((i) =>
+            rows.push(h("div", { class: "nested" + (names.length ? " in" : "") }, itemRow(i, { noProject: true, lead: i.bucket === "waiting" ? "Waiting " + (i.age || 0) + (i.age === 1 ? " day" : " days") : "" }))));
+        });
       }
     });
     return [group(rows)];
@@ -923,7 +929,7 @@
       today: [M.now.toLocaleDateString("en-CA", { weekday: "long", day: "numeric", month: "long" }),
               !c.doc ? "Stardate" : M.needs.length === 0 ? "Nothing needs you" : M.needs.length + (M.needs.length === 1 ? " thing needs you" : " things need you")],
       week: [D.dayMonth(M.now) + " – " + D.dayMonth(D.addDays(M.now, 13)), "Next 14 days"],
-      projects: [(() => { const n = projects(M).length; return n + " with something open"; })(), "Projects"],
+      projects: [(() => { const n = projects(M).length; return n + (n === 1 ? " area" : " areas") + " with something open"; })(), "Projects"],
       waiting: [(() => { const n = new Set(M.waiting.map((i) => i.who || i.id)).size; return n === 0 ? "Nothing outstanding" : n + (n === 1 ? " person owes" : " people owe") + " you something"; })(), "Waiting on others"],
       done: ["Last 7 days", "Done"],
     }[tab];

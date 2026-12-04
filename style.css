@@ -435,3 +435,8 @@ button.row { width: 100%; }
 .toast.top { bottom: auto; top: calc(env(safe-area-inset-top) + 10px); }
 .health .ic { margin-left: 6px; opacity: .7; }
 .m .who { flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; }
+
+/* Projects: a named project is a subfolder inside its area */
+.subhead { padding: 10px var(--row-pad-x) 4px calc(var(--row-pad-x) + 44px); font-size: 12px; font-weight: 700; letter-spacing: .04em;
+           text-transform: uppercase; color: var(--text-2); }
+:root[data-look="daylight"] .subhead { padding-left: 58px; }
