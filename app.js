@@ -432,7 +432,7 @@
       if (i.amount && !(pill && parts.length > 2)) push(h("span", { class: "amt" }, money(i.amount)));
       if (pill) push(h("span", { class: "pill" }, pill));
     }
-    if (i.local) push(h("span", null, "Sorted at the next run"));
+    if (i.local) push(h("span", null, (c.doc && c.doc.hub ? "Sorted in a few minutes" : "Sorted at the next run")));
     return parts.length ? h("span", { class: "m" }, parts) : null;
   }
   function titleNode(i) {
@@ -703,7 +703,7 @@
         body.push(h("div", { class: "inset" }, h("h4", null, "Your call"), arr(i.options).map((o) =>
           h("button", { class: "opt" + (i.answer === o.key ? " on" : ""), type: "button", "aria-pressed": i.answer === o.key ? "true" : "false",
                         onclick: () => act(i, "answer", o.key, "Noted: " + str(o.label)) }, h("b", null, str(o.label)), o.effect ? h("span", null, str(o.effect)) : null)),
-          i.answer ? h("p", { class: "setnote" }, "Noted. The next run acts on it.") : null));
+          i.answer ? h("p", { class: "setnote" }, (c.doc && c.doc.hub ? "Noted. Acted on in a few minutes." : "Noted. The next run acts on it.")) : null));
       }
     }
     let foot;
@@ -770,7 +770,7 @@
                   h("button", { class: "switch", type: "button", role: "switch", "aria-checked": c.push ? "true" : "false", "aria-label": "Notifications", onclick: togglePush })));
     }
     body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Status"),
-      h("small", null, run ? "Last run " + run.text + (next ? " · next about " + D.time(next) : "") : "No list yet"),
+      h("small", null, run ? "Last run " + run.text + (c.doc && c.doc.hub ? " · live: minutes after new mail or a tap" : next ? " · next about " + D.time(next) : "") : "No list yet"),
       h("small", null, state.lastRefresh ? "List loaded " + clock(state.lastRefresh) : ""),
       c.queue.length ? h("small", null, c.queue.length + " waiting to send") : null)));
     body.push(h("div", { class: "setrow" }, s_confirm(), null));
