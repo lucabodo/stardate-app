@@ -114,16 +114,26 @@
     }
     throw fail(0, "GitHub was busy");
   }
+  // Tell the hub something changed, so a run picks it up within minutes. Losing a ring is harmless: the hourly run catches up.
+  function ring() {
+    const hub = c.doc && c.doc.hub;
+    if (!hub || !/^https:\/\/[a-z0-9.-]+\.workers\.dev$/.test(str(hub.url)) || !hub.key) return;
+    try {
+      fetch(hub.url + "/ring", { method: "POST", headers: { Authorization: "Bearer " + hub.key, "Content-Type": "application/json" }, body: '{"source":"phone"}', keepalive: true }).catch(() => {});
+    } catch (e) { /* nothing to do */ }
+  }
   // Every change is kept on the phone until GitHub has it, in the order it was made.
   let pumping = false;
   async function pump() {
     if (pumping || !state.token) return;
     pumping = true;
+    let rang = false;
     while (c.queue.length) {
       const job = c.queue[0];
       try {
         await send(state.token, job);
         c.queue.shift();
+        rang = true;
         // The grace period counts from when GitHub got it, not from when he tapped (he may have been offline).
         const sent = job.entry && job.entry.id;
         if (sent && c.marks[sent]) c.marks[sent].at = Date.now();
@@ -140,6 +150,7 @@
       }
     }
     pumping = false;
+    if (!c.queue.length && rang) ring();
     if (!c.queue.length) state.queueSince = 0;
     render();
   }
@@ -451,7 +462,7 @@
     return h("div", { class: "row plan", "data-id": str(b.id) },
       h("div", { class: "time" }, h("b", null, D.time(b.start).replace(/ [AP]M/, "") + "–" + D.time(b.end))),
       h("span", { class: "body" }, h("span", { class: "t" }, str(b.title)),
-        h("span", { class: "m" }, placed ? "On your calendar" : on ? "On your calendar after the next run" : "Suggested")),
+        h("span", { class: "m" }, placed ? "On your calendar" : on ? (c.doc && c.doc.hub ? "On your calendar in a few minutes" : "On your calendar after the next run") : "Suggested")),
       placed ? null : h("button", { class: "pillbtn trail" + (on ? " on" : ""), type: "button", "aria-pressed": on ? "true" : "false",
                                     onclick: () => (on ? undo(b.id) : act(b, "accept")) }, h("span", null, on ? icon("check", 14) : null, on ? "Added" : "Add")));
   }
