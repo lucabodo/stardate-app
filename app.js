@@ -10,7 +10,8 @@
   const AREA = { real_estate: "Real estate", home: "Home", money: "Money", companies_tax: "Companies and tax",
                  family: "Family", health: "Health", car: "Car", work_admin: "Work admin" };
   const TABS = [["today", "Today"], ["week", "Week"], ["projects", "Projects"], ["waiting", "Waiting"], ["done", "Done"]];
-  const LOOKS = [["daylight", "Daylight"], ["paper", "Paper"], ["graphite", "Graphite"]];
+  const LOOKS = [["swiss", "Swiss"], ["daylight", "Daylight"], ["paper", "Paper"], ["graphite", "Graphite"]];
+  const WORDS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
   const HIDES = { done: 1, dismiss: 1, wrong: 1, approve: 1, reject: 1, answered: 1 };
 
   const str = (v) => (v === null || v === undefined ? "" : String(v));
@@ -981,7 +982,7 @@
     const lateCount = M.all.filter((i) => i.bucket !== "snoozed" && i.due && i.due < M.today).length;
     const titles = {
       today: [M.now.toLocaleDateString("en-CA", { weekday: "long", day: "numeric", month: "long" }),
-              !c.doc ? "Stardate" : M.needs.length === 0 ? "Nothing needs you" : M.needs.length + (M.needs.length === 1 ? " thing needs you" : " things need you")],
+              !c.doc ? "Stardate" : M.needs.length === 0 ? "Nothing needs you" : (WORDS[M.needs.length] || str(M.needs.length)) + (M.needs.length === 1 ? " thing needs you" : " things need you")],
       week: [D.dayMonth(M.now) + " – " + D.dayMonth(D.addDays(M.now, 13)), "Next 14 days"],
       projects: [(() => { const n = projects(M).length; return n + (n === 1 ? " area" : " areas") + " with something open"; })(), "Projects"],
       waiting: [(() => { const n = new Set(M.waiting.map((i) => i.who || i.id)).size; return n === 0 ? "Nothing outstanding" : n + (n === 1 ? " person owes" : " people owe") + " you something"; })(), "Waiting on others"],
