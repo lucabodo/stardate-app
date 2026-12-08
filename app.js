@@ -226,7 +226,7 @@
   const find = (M, id) => M.all.find((i) => i.id === id) || null;
 
   // ---------- actions ----------
-  const SAID = { done: "Done", tomorrow: "Moved to tomorrow", dismiss: "Won't show this again", wrong: "Marked as wrong. Thanks.",
+  const SAID = { done: "Done", tomorrow: "Moved to tomorrow", dismiss: "Won't show this again", wrong: "Marked wrong.",
                  pin: "Pinned", unpin: "Unpinned", approve: "Rule approved", reject: "Rule declined", accept: "Added to your plan",
                  skip: "Skipped", received: "Marked as received" };
   function act(item, action, value, said) {
@@ -470,7 +470,7 @@
       if (i.amount && !(pill && parts.length > 2)) push(h("span", { class: "amt" }, money(i.amount)));
       if (pill) push(h("span", { class: "pill" }, pill));
     }
-    if (i.local) push(h("span", null, (c.doc && c.doc.hub ? "Sorted in a few minutes" : "Sorted at the next run")));
+    if (i.local) push(h("span", null, (c.doc && c.doc.hub ? "Filed in minutes" : "Filed at the next run")));
     return parts.length ? h("span", { class: "m" }, parts) : null;
   }
   function titleNode(i) {
@@ -517,11 +517,11 @@
   function viewToday(M) {
     const out = [];
     const run = lastRun(c.doc);
-    if (state.badToken) out.push(h("div", { class: "banner bad", role: "alert" }, "GitHub refused your key. Nothing new can load; what you do here is kept and sent once a new key is in.", h("div", null, btn("Enter a new key", "", removeKey))));
+    if (state.badToken) out.push(h("div", { class: "banner bad", role: "alert" }, "Key refused · nothing loads. Your taps are kept.", h("div", null, btn("Enter a new key", "", removeKey))));
     else if (stale(run)) {
       out.push(h("div", { class: "banner", role: "alert" }, "This list is out of date. The last run was " + new Date(run.ms).toLocaleDateString("en-CA", { weekday: "long" }) + " at " + clock(run.ms) + ".",
                  h("div", null, btn("Try again", "", refresh))));
-    } else if (state.error && !state.offline) out.push(h("div", { class: "banner" }, c.doc ? "The list could not be refreshed. Showing the last good one." : state.error));
+    } else if (state.error && !state.offline) out.push(h("div", { class: "banner" }, c.doc ? "Refresh failed · showing the last list." : state.error));
     if (M.health.problem) out.push(h("div", { class: "banner" }, "The last run reported: " + str(M.health.problem) + ". Something may be missing."));
 
     if (M.doc.note) {
@@ -530,7 +530,7 @@
                  long ? h("button", { class: "linkish", type: "button", onclick: () => { state.noteOpen = !open; render(); } }, open ? "Less" : "More") : null));
     }
     const cards = [];
-    if (M.interview.length && c.later !== M.today) cards.push(["Getting started", "A few quick questions so I show you the right things.", null,
+    if (M.interview.length && c.later !== M.today) cards.push(["Getting started", "Answer these. The list gets sharper.", null,
       [btn("Start", "primary", () => { state.sheet = { kind: "q", set: "interview", idx: 0 }; render(); }), btn("Later", "", () => { c.later = M.today; save(); render(); })]]);
     if (M.review || M.questions.length) {
       const s = (M.review && M.review.stats) || {}, total = (s.done || 0) + (s.dismissed || 0) + (s.wrong || 0) + (s.tomorrow || 0);
@@ -550,14 +550,14 @@
       return h("div", { class: "card", "data-id": k[4] || null }, h("div", { class: "over" }, h("span", null, k[0]), cards.length > 1 ? h("span", null, "1 of " + cards.length) : null),
                  h("p", null, k[1]), k[2] !== null && k[2] !== undefined ? h("div", { class: "meter" }, meter(k[2])) : null, h("div", { class: "actions" }, k[3]));
     };
-    if (!c.doc) { out.push(h("div", { class: "empty" }, state.error && !state.loading ? state.error : "No list yet. The first one arrives after the next run.")); return out; }
+    if (!c.doc) { out.push(h("div", { class: "empty" }, state.error && !state.loading ? state.error : "No list yet · after the next run.")); return out; }
     const todays = M.appts.filter((a) => a.date === M.today);
     const plan = M.plan.filter((b) => b.date >= M.today);
     if (!M.needs.length && !todays.length && !plan.length && !M.yours.length) {
-      out.push(h("div", { class: "allclear" }, icon("done", 40), h("h2", null, "All clear."), h("p", null, "Nothing needs you today.")));
+      out.push(h("div", { class: "allclear" }, icon("done", 40), h("h2", null, "All clear."), h("p", null, "Clear.")));
     } else {
       out.push(sec("Needs you"));
-      out.push(M.needs.length ? group(M.needs.map((i) => itemRow(i))) : h("div", { class: "empty" }, "Nothing needs you right now."));
+      out.push(M.needs.length ? group(M.needs.map((i) => itemRow(i))) : h("div", { class: "empty" }, "Clear."));
     }
     out.push(cardNode());
     if (todays.length) out.push(sec("Today's appointments"), group(todays.map((a) => apptRow(a, M))));
@@ -634,7 +634,7 @@
   }
   function viewProjects(M) {
     const groups = projects(M);
-    if (!groups.length) return [h("div", { class: "empty" }, "No projects yet. They appear as your list fills up.")];
+    if (!groups.length) return [h("div", { class: "empty" }, "No projects yet.")];
     const rows = [];
     const order = (i) => (i.due && i.due < M.today ? "0" : i.due ? "1" + i.due : "2");
     groups.forEach((g) => {
@@ -747,7 +747,7 @@
         body.push(h("div", { class: "inset" }, h("h4", null, "Your call"), arr(i.options).map((o) =>
           h("button", { class: "opt" + (i.answer === o.key ? " on" : ""), type: "button", "aria-pressed": i.answer === o.key ? "true" : "false",
                         onclick: () => act(i, "answer", o.key, "Noted: " + str(o.label)) }, h("b", null, str(o.label)), o.effect ? h("span", null, str(o.effect)) : null)),
-          i.answer ? h("p", { class: "setnote" }, (c.doc && c.doc.hub ? "Noted. Acted on in a few minutes." : "Noted. The next run acts on it.")) : null));
+          i.answer ? h("p", { class: "setnote" }, (c.doc && c.doc.hub ? "Noted · done in minutes." : "Noted · done at the next run.")) : null));
       }
     }
     let foot;
@@ -799,18 +799,18 @@
     const hm = ("0" + M.now.getHours()).slice(-2) + ":" + ("0" + M.now.getMinutes()).slice(-2);
     const next = sched.find((t) => t > hm) || sched[0];
     const body = [h("h3", { tabindex: "-1" }, "Settings"),
-      h("div", { class: "setrow" }, h("div", null, h("b", null, "Look"), h("small", null, "Always light, unless you switch on the option below."))),
+      h("div", { class: "setrow" }, h("div", null, h("b", null, "Look"), h("small", null, "Light, unless the switch below is on."))),
       h("div", { class: "tiles" }, LOOKS.map((l) => h("button", { class: "tile" + (look === l[0] ? " on" : ""), type: "button", "aria-pressed": look === l[0] ? "true" : "false",
                                                                  onclick: () => setLook(l[0]) }, h("span", { class: "mini " + l[0] }, h("i"), h("i"), h("i")), l[1])))];
     const auto = document.documentElement.getAttribute("data-mode") === "auto";
-    body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Dark at night"), h("small", null, "Go dark when your phone does.")),
+    body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Dark at night"), h("small", null, "Follows your phone.")),
       h("button", { class: "switch", type: "button", role: "switch", "aria-checked": auto ? "true" : "false", "aria-label": "Dark at night", onclick: () => {
         store.set("stardate.mode", auto ? "light" : "auto");
         document.documentElement.setAttribute("data-mode", auto ? "light" : "auto");
         paintChrome(); render();
       } })));
     if (canPush()) {
-      body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Notifications"), h("small", null, state.pushNote || (c.push ? "On. Stardate writes to you here." : "A message when something needs you."))),
+      body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Notifications"), h("small", null, state.pushNote || (c.push ? "On." : "A line when something needs you."))),
                   h("button", { class: "switch", type: "button", role: "switch", "aria-checked": c.push ? "true" : "false", "aria-label": "Notifications", onclick: togglePush })));
     }
     body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Status"),
@@ -832,7 +832,7 @@
     const list = M[s.set] || [];
     const q = list[s.idx];
     if (!q) {
-      return { label: "Questions", body: [h("h3", { tabindex: "-1" }, "That's everything. Thanks.")], foot: [btn("Close", "primary block", closeSheet)] };
+      return { label: "Questions", body: [h("h3", { tabindex: "-1" }, "Done.")], foot: [btn("Close", "primary block", closeSheet)] };
     }
     const input = h("input", { class: "field", type: "text", maxlength: "120", placeholder: "Or type your answer", "aria-label": "Your answer", enterkeyhint: "done" });
     const answer = (v) => { const t = str(v).trim(); if (t) act(q, "answer", t, "Noted"); };
@@ -956,7 +956,7 @@
                                spellcheck: "false", "aria-label": "GitHub key" });
     return h("div", { class: "setup" },
       h("h1", null, "Stardate"),
-      h("p", null, "Paste your key once. It stays on this phone and only opens your own list."),
+      h("p", null, "Paste your key · stays on this phone."),
       h("form", { onsubmit: (e) => { e.preventDefault(); connect(input.value); } }, input,
         h("button", { class: "btn primary block tall", type: "submit", disabled: state.busy }, state.busy ? "Checking…" : "Connect")),
       state.setupError ? h("p", { class: "err", role: "alert" }, state.setupError) : null);
@@ -1055,7 +1055,7 @@
       const l = await (await hubCall("/live")).json();
       if (l && l.ok) {
         state.pushKey = str(l.push_key);
-        if (c.push && l.push_on === false && !NATIVE) { c.push = false; state.pushNote = "Notifications stopped. Switch them on again."; save(); render(); }
+        if (c.push && l.push_on === false && !NATIVE) { c.push = false; state.pushNote = "Notifications stopped · switch on again."; save(); render(); }
         if (!!l.trouble !== !!state.trouble) { state.trouble = !!l.trouble; render(); }
         if (liveSaved && l.saved > liveSaved) refresh();
         liveSaved = l.saved || liveSaved || 1;
