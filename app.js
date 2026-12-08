@@ -798,7 +798,7 @@
         paintChrome(); render();
       } })));
     if (canPush()) {
-      body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Notifications"), h("small", null, state.pushNote || (c.push ? "On. Stardate writes to you here." : "A message when something needs you. Replaces Telegram."))),
+      body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Notifications"), h("small", null, state.pushNote || (c.push ? "On. Stardate writes to you here." : "A message when something needs you."))),
                   h("button", { class: "switch", type: "button", role: "switch", "aria-checked": c.push ? "true" : "false", "aria-label": "Notifications", onclick: togglePush })));
     }
     body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Status"),
