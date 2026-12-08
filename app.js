@@ -208,7 +208,7 @@
         area: "home", kind: "do", type: "errand", age: 0 }));
     const all = items.concat(mine).filter((i) => !i.hidden);
     const pinnedFirst = (list) => list.filter((i) => i.pinned).concat(list.filter((i) => !i.pinned));
-    const ready = all.filter((i) => i.shot && (i.shot.state === "ready" || i.shot.state === "failed") && i.bucket !== "snoozed");
+    const ready = all.filter((i) => i.shot && (i.shot.state === "ready" || i.shot.state === "failed"));
     const isReady = {};
     ready.forEach((i) => { isReady[i.id] = true; });
     const needs = pinnedFirst(all.filter((i) => !isReady[i.id] && (i.bucket === "now" || (i.pinned && i.bucket === "later"))));
@@ -492,7 +492,7 @@
       ? h("div", { class: "count" + ((i.age || 0) >= 14 ? " w14" : (i.age || 0) >= 7 ? " w7" : "") }, h("b", null, str(i.age || 0)), h("small", null, (i.age || 0) === 1 ? "day" : "days"))
       : h("button", { class: "tick", type: "button", "aria-label": (pending[i.id] ? "Undo done: " : "Done: ") + str(i.title), onclick: () => tick(i) },
           h("span", { class: "ring" }, icon("check", 16)));
-    return h("div", { class: "row" + (pending[i.id] ? " ticking" : "") + (o.one ? " one" : ""), "data-id": str(i.id) }, lead,
+    return h("div", { class: "row" + (pending[i.id] ? " ticking" : "") + (o.one ? " one" : "") + (i.private ? " private" : " a-" + str(i.area).replace(/[^a-z_]/g, "")), "data-id": str(i.id) }, lead,
              h("button", { class: "body", type: "button", onclick: openIt }, titleNode(i), metaLine(i, o)),
              i.pinned ? h("span", { class: "pin", title: "Pinned" }, icon("pin", 16)) : null);
   }

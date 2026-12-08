@@ -20,8 +20,8 @@ html { font-size: 17px; font: -apple-system-body; -webkit-text-size-adjust: 100%
   --accent: #1F3A5F; --accent-contrast: #FFFFFF; --accent-soft: #DFE5EC;
   --danger: #A3271C; --danger-soft: #F6E1DC; --warning: #8A5200; --warning-soft: #F4E7CC;
   --success: #25693F; --success-soft: #DDEBDD;
-  --dot-money: #4353B8; --dot-real-estate: #1E7B4B; --dot-family: #6A8F2A; --dot-health: #D9577A;
-  --dot-car: #636A73; --dot-home: #C7641A; --dot-admin: #8246B8; --dot-work: #1B7FC0;
+  --dot-money: #3F51B5; --dot-real-estate: #0B8043; --dot-family: #33B679; --dot-health: #E67C73;
+  --dot-car: #616161; --dot-home: #F4511E; --dot-admin: #3F51B5; --dot-work: #039BE5;
   --toast-bg: #1B1A17; --toast-text: #F5F1E8; --toast-action: #9DBCE8;
   --scrim: rgba(27,26,23,.40); --shadow: none;
   --shadow-raised: 0 -1px 0 rgba(27,26,23,.06), 0 -12px 40px rgba(60,45,20,.14);
@@ -68,8 +68,8 @@ html { font-size: 17px; font: -apple-system-body; -webkit-text-size-adjust: 100%
     --accent: #9DBCE8; --accent-contrast: #0F1D30; --accent-soft: #232C3A;
     --danger: #F2897C; --danger-soft: #3A211D; --warning: #E5B25A; --warning-soft: #35290F;
     --success: #86C79A; --success-soft: #1D2E22;
-    --dot-money: #8E9BF0; --dot-real-estate: #3FB57A; --dot-family: #A9C760; --dot-health: #F08CA6;
-    --dot-car: #A0A7B1; --dot-home: #F09A4A; --dot-admin: #BC8CF0; --dot-work: #5FB4EC;
+    --dot-money: #8C9EFF; --dot-real-estate: #3DBA75; --dot-family: #57D39A; --dot-health: #F09A93;
+    --dot-car: #A6A6A6; --dot-home: #FF7043; --dot-admin: #8C9EFF; --dot-work: #4FC3F7;
     --toast-bg: #F0EBE0; --toast-text: #151310; --toast-action: #1F3A5F;
     --scrim: rgba(0,0,0,.60); --shadow: none;
     --shadow-raised: 0 0 0 1px #37322A, 0 -12px 40px rgba(0,0,0,.50);
@@ -483,8 +483,8 @@ button.row { width: 100%; }
   --accent: #E10600; --accent-contrast: #FFFFFF; --accent-soft: #F2F2F2;
   --danger: #E10600; --danger-soft: #FFFFFF; --warning: #000000; --warning-soft: #FFFFFF;
   --success: #000000; --success-soft: #F2F2F2;
-  --dot-money: #000; --dot-real-estate: #000; --dot-family: #000; --dot-health: #000;
-  --dot-car: #000; --dot-home: #000; --dot-admin: #000; --dot-work: #000;
+  --dot-money: #3F51B5; --dot-real-estate: #0B8043; --dot-family: #33B679; --dot-health: #E67C73;
+  --dot-car: #616161; --dot-home: #F4511E; --dot-admin: #3F51B5; --dot-work: #039BE5;
   --toast-bg: #000000; --toast-text: #FFFFFF; --toast-action: #FF5A52;
   --scrim: rgba(0,0,0,.45); --shadow: none; --shadow-raised: 0 0 0 3px #000;
 }
@@ -496,8 +496,8 @@ button.row { width: 100%; }
     --accent: #FF3B30; --accent-contrast: #000000; --accent-soft: #1C1C1C;
     --danger: #FF3B30; --danger-soft: #000000; --warning: #FFFFFF; --warning-soft: #000000;
     --success: #FFFFFF; --success-soft: #1C1C1C;
-    --dot-money: #fff; --dot-real-estate: #fff; --dot-family: #fff; --dot-health: #fff;
-    --dot-car: #fff; --dot-home: #fff; --dot-admin: #fff; --dot-work: #fff;
+    --dot-money: #8C9EFF; --dot-real-estate: #3DBA75; --dot-family: #57D39A; --dot-health: #F09A93;
+    --dot-car: #A6A6A6; --dot-home: #FF7043; --dot-admin: #8C9EFF; --dot-work: #4FC3F7;
     --toast-bg: #FFFFFF; --toast-text: #000000; --toast-action: #E10600;
     --scrim: rgba(0,0,0,.7); --shadow-raised: 0 0 0 3px #fff;
   }
@@ -520,13 +520,13 @@ button.row { width: 100%; }
 :root[data-look="swiss"] .row.ticking .ring { background: var(--text); border-color: var(--text); }
 :root[data-look="swiss"] .t { font-size: 1.08rem; font-weight: 500; letter-spacing: -0.01em; line-height: 1.2; }
 :root[data-look="swiss"] .m { font-size: .765rem; }
-:root[data-look="swiss"] .dot { display: none; }
+:root[data-look="swiss"] .dot { display: inline-block; }
 :root[data-look="swiss"] .due.late, :root[data-look="swiss"] .due.today { color: var(--accent); font-weight: 700; }
 :root[data-look="swiss"] .due.soon { font-weight: 700; }
 :root[data-look="swiss"] .pill { border-radius: 0; background: var(--text); color: var(--bg); }
 :root[data-look="swiss"] .pillbtn span { border-radius: 0; background: var(--bg); color: var(--text); border: 2px solid var(--text); }
 :root[data-look="swiss"] .pillbtn.on span { background: var(--text); color: var(--bg); }
-:root[data-look="swiss"] .bar { border-radius: 0; background: var(--text); }
+:root[data-look="swiss"] .bar { border-radius: 0; width: 4px; }
 :root[data-look="swiss"] .banner { border-radius: 0; background: var(--bg); border-top: 3px solid var(--accent); border-bottom: 1px solid var(--text); padding: 10px 0; }
 :root[data-look="swiss"] .card { border: 0; border-top: 3px solid var(--text); border-bottom: 1px solid var(--text); padding: 12px 0 14px; background: var(--bg); }
 :root[data-look="swiss"] .card .meter, :root[data-look="swiss"] .card .meter i { border-radius: 0; }
@@ -557,3 +557,17 @@ button.row { width: 100%; }
 .tiles { grid-template-columns: repeat(4, 1fr); }
 .mini.swiss { background: #FFFFFF; border-radius: 0; } .mini.swiss i { background: #000; border-radius: 0; height: 2px; }
 .mini.swiss i:first-child { height: 14px; width: 70%; } .mini.swiss i:last-child { background: #E10600; width: 14px; height: 14px; }
+
+/* ---- color by area, matched to Luca's Google Calendar (Luca, 8 Dec 2026): Basil real estate, Tangerine home and
+   Van Horne, Blueberry money and companies, Sage family, Flamingo health, Graphite car, Peacock work ---- */
+.row.a-money, .row.a-companies_tax { --area: var(--dot-money); } .row.a-real_estate { --area: var(--dot-real-estate); }
+.row.a-family { --area: var(--dot-family); } .row.a-health { --area: var(--dot-health); } .row.a-car { --area: var(--dot-car); }
+.row.a-home { --area: var(--dot-home); } .row.a-work_admin { --area: var(--dot-work); }
+.row[class*=" a-"] .tick .ring { border-color: var(--area, var(--text)); border-width: 2.5px; }
+.row[class*=" a-"] .proj { color: var(--area, inherit); font-weight: 600; }
+.row[class*=" a-"]::after { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 4px; background: var(--area, transparent); }
+:root[data-look="swiss"] .row[class*=" a-"] { padding-left: 12px; }
+:root[data-look="swiss"] .row[class*=" a-"]::after { top: 0; bottom: 0; }
+.group.ready .row { border-left: 0; }
+.row.private::after { background: var(--text-3); }
+:root[data-look="swiss"] .dot { width: 10px; height: 10px; border-radius: 0; }
