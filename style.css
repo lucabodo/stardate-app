@@ -571,3 +571,4 @@ button.row { width: 100%; }
 .group.ready .row { border-left: 0; }
 .row.private::after { background: var(--text-3); }
 :root[data-look="swiss"] .dot { width: 10px; height: 10px; border-radius: 0; }
+:root[data-look="swiss"] .row .proj .dot { display: none; }
