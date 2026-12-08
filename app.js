@@ -770,7 +770,7 @@
                   h("button", { class: "switch", type: "button", role: "switch", "aria-checked": c.push ? "true" : "false", "aria-label": "Notifications", onclick: togglePush })));
     }
     body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Status"),
-      h("small", null, run ? "Last run " + run.text + (c.doc && c.doc.hub ? " · live: minutes after new mail or a tap" : next ? " · next about " + D.time(next) : "") : "No list yet"),
+      h("small", null, run ? "Last run " + run.text + (c.doc && c.doc.hub ? " · live: taps in minutes, new mail within half an hour" : next ? " · next about " + D.time(next) : "") : "No list yet"),
       h("small", null, state.lastRefresh ? "List loaded " + clock(state.lastRefresh) : ""),
       c.queue.length ? h("small", null, c.queue.length + " waiting to send") : null)));
     body.push(h("div", { class: "setrow" }, s_confirm(), null));
