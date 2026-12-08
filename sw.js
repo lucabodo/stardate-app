@@ -1,7 +1,7 @@
 // Keeps the app's own files on the phone so it opens without a connection, and shows the
 // notifications Luca switched on. It never touches requests to GitHub: the list always comes
 // straight from there.
-const CACHE = "stardate-shell-v11";
+const CACHE = "stardate-shell-v12";
 const SHELL = ["./", "index.html", "style.css", "look.js", "dates.js", "icons.js", "app.js", "manifest.webmanifest",
                "icon-180.png", "icon-192.png"];
 

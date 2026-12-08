@@ -28,7 +28,7 @@
     const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
     return { doc: c.doc && typeof c.doc === "object" ? c.doc : null, marks: obj(c.marks), mine: arr(c.mine), queue: arr(c.queue),
              seen: c.seen && typeof c.seen === "object" ? c.seen : null, open: obj(c.open), prep: obj(c.prep),
-             later: str(c.later), push: !!c.push };
+             later: str(c.later), push: !!c.push, device: str(c.device) };
   }
   const c = loadCache();
   const state = { token: store.get(K_TOKEN), tab: "today", loading: false, error: "", offline: false, badToken: false, stuck: false,
@@ -36,6 +36,10 @@
                   fresh: {}, scroll: {}, queueSince: 0, pushNote: "" };
   const save = () => store.set(K_CACHE, JSON.stringify(c));
   const pending = {}; // ticks in their short grace period: id -> timer
+  // Inside the iPhone app this page runs in a frame the app owns; the app hands over the phone's
+  // notification address and is told how many things need him (the number on the icon).
+  const NATIVE = window.ReactNativeWebView || null;
+  const tell = (msg) => { if (NATIVE) { try { NATIVE.postMessage(JSON.stringify(msg)); } catch (e) {} } };
 
   // ---------- GitHub ----------
   function fail(code, message) { const e = new Error(message); e.code = code; return e; }
@@ -121,6 +125,19 @@
     try {
       fetch(hub.url + "/ring", { method: "POST", headers: { Authorization: "Bearer " + hub.key, "Content-Type": "application/json" }, body: '{"source":"phone"}', keepalive: true }).catch(() => {});
     } catch (e) { /* nothing to do */ }
+  }
+  // The iPhone app's notification address goes to the hub once, and again only if Apple changes it.
+  let registering = false;
+  async function registerDevice() {
+    const hub = c.doc && c.doc.hub, token = str(window.SD_PUSH_TOKEN);
+    if (registering || !/^ExponentPushToken\[[A-Za-z0-9_-]{10,80}\]$/.test(token) || c.device === token) return;
+    if (!hub || !/^https:\/\/[a-z0-9.-]+\.workers\.dev$/.test(str(hub.url)) || !hub.key) return;
+    registering = true;
+    try {
+      const r = await fetch(hub.url + "/device", { method: "POST", headers: { Authorization: "Bearer " + hub.key, "Content-Type": "application/json" }, body: JSON.stringify({ token: token }) });
+      if (r.status === 200) { c.device = token; save(); }
+    } catch (e) { /* tried again at the next refresh */ }
+    registering = false;
   }
   // Every change is kept on the phone until GitHub has it, in the order it was made.
   let pumping = false;
@@ -299,6 +316,7 @@
     save();
     render();
     pump();
+    registerDevice();
   }
   function rememberSeen() {
     if (!c.doc) return;
@@ -779,6 +797,10 @@
       h("small", null, run ? "Last run " + run.text + (c.doc && c.doc.hub ? " · live: taps in minutes, new mail within half an hour" : next ? " · next about " + D.time(next) : "") : "No list yet"),
       h("small", null, state.lastRefresh ? "List loaded " + clock(state.lastRefresh) : ""),
       c.queue.length ? h("small", null, c.queue.length + " waiting to send") : null)));
+    if (!NATIVE && state.token) {
+      body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "iPhone app"), h("small", null, "Once Stardate is installed from TestFlight, this signs it in for you.")),
+                  h("a", { class: "btn", href: "stardate://setup?k=" + encodeURIComponent(state.token) }, "Sign in")));
+    }
     body.push(h("div", { class: "setrow" }, s_confirm(), null));
     return { label: "Settings", body: body, foot: [btn("Close", "block", closeSheet)] };
   }
@@ -978,6 +1000,7 @@
         t.undoId ? h("button", { type: "button", onclick: () => undo(t.undoId) }, "Undo") : null, h("i", { class: "drain" })));
     }
     if (state.newVersion && !busy && !pumping && !Object.keys(pending).length && !state.reloading) { state.reloading = true; location.reload(); }
+    tell({ type: "list", count: c.doc && state.token ? M.needs.length : 0 });
     if (navigator.setAppBadge) { try { if (M.needs.length) navigator.setAppBadge(M.needs.length); else navigator.clearAppBadge(); } catch (e) {} }
   }
 
@@ -1008,6 +1031,14 @@
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.sheet) closeSheet(); });
   setInterval(() => { if (document.visibilityState === "visible") { pump(); refresh(); } }, 5 * 60000);
   if (!c.seen && c.doc) rememberSeen();
+  // What the iPhone app may ask of this page: load the list again, sign in with the key the web app handed over,
+  // and note the phone's notification address.
+  window.SDNative = {
+    refresh() { pump(); if (Date.now() - state.lastRefresh > 5000) refresh(); },
+    connect(k) { if (!state.token) connect(k); },
+    token() { registerDevice(); },
+  };
+  tell({ type: "ready" });
   if (c.push && canPush()) {
     navigator.serviceWorker.ready.then((reg) => reg.pushManager.getSubscription()).then((sub) => { if (!sub) { c.push = false; save(); } }).catch(() => {});
   }
