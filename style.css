@@ -441,6 +441,33 @@ button.row { width: 100%; }
            text-transform: uppercase; color: var(--text-2); }
 :root[data-look="daylight"] .subhead { padding-left: 58px; }
 
+/* ---------- first shot: what Stardate prepared, the draft to read, the payment sheet ---------- */
+.inset h5 { margin: 12px 0 6px; font-size: .765rem; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
+.inset ul.did, .inset ul.left, .inset ol.steps { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: .882rem; line-height: 1.35; }
+.inset ul.did li { display: flex; gap: 8px; align-items: flex-start; color: var(--text-2); }
+.inset ul.did svg { flex: none; margin-top: 3px; color: var(--accent); }
+.inset ul.left li { padding-left: 12px; border-left: 2px solid var(--accent); font-weight: 600; }
+.inset ol.steps { counter-reset: st; margin-top: 12px; }
+.inset ol.steps li { counter-increment: st; display: flex; gap: 8px; }
+.inset ol.steps li::before { content: counter(st); flex: none; width: 1.3rem; font-weight: 600; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.inset.shot.failed h4 { color: var(--warn, var(--accent)); }
+.draftbody { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .9rem; line-height: 1.45; padding: 10px 12px; margin-bottom: 10px;
+  background: var(--surface, var(--bg)); border: 1px solid var(--hairline); border-radius: var(--radius); user-select: text; -webkit-user-select: text; }
+.draftbody.clamp { max-height: 11.5em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+.inset .files { display: flex; flex-wrap: wrap; gap: 6px; }
+.file { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; font-size: .8rem; border: 1px solid var(--hairline); border-radius: var(--radius); color: var(--text); }
+.copy { flex: none; min-height: 32px; padding: 0 10px; font: inherit; font-size: .765rem; font-weight: 600; color: var(--accent); background: none;
+  border: 1px solid var(--hairline); border-radius: var(--radius); cursor: pointer; }
+.btnrow > .copy { flex: none; min-height: 44px; }
+.sheetfacts { margin-top: 0; }
+.sheetfacts dd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sheetfacts dd span { user-select: text; -webkit-user-select: text; font-weight: 600; }
+.shotask { display: flex; gap: 8px; }
+.shotask input { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--hairline); border-radius: var(--radius); }
+.shotask .btn { flex: none; }
+.btn.shotbtn { border: 1px solid var(--accent); color: var(--accent); background: none; font-weight: 600; }
+.group.ready .row { border-left: 3px solid var(--accent); }
+
 /* ---- Swiss (Luca's choice, 8 Dec 2026): white, black, one red; Helvetica set large; rules, not boxes ---- */
 :root[data-look="swiss"] {
   --font-heading: "Helvetica Neue", Helvetica, Arial, sans-serif;

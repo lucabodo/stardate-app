@@ -197,6 +197,8 @@
         if (m.answer) x.answer = m.answer;
         if (m.when && m.when > today) { x.bucket = "snoozed"; x.show_on = m.when; }
         if (m.hide) x.hidden = m.hide;
+        // He asked for a first shot after this list was published: show it as under way.
+        if (m.shot && !(m.shot < Date.parse(doc.updated_at))) x.shot = { state: "asked" };
       }
       return x;
     };
@@ -206,11 +208,14 @@
         area: "home", kind: "do", type: "errand", age: 0 }));
     const all = items.concat(mine).filter((i) => !i.hidden);
     const pinnedFirst = (list) => list.filter((i) => i.pinned).concat(list.filter((i) => !i.pinned));
-    const needs = pinnedFirst(all.filter((i) => i.bucket === "now" || (i.pinned && i.bucket === "later")));
+    const ready = all.filter((i) => i.shot && (i.shot.state === "ready" || i.shot.state === "failed") && i.bucket !== "snoozed");
+    const isReady = {};
+    ready.forEach((i) => { isReady[i.id] = true; });
+    const needs = pinnedFirst(all.filter((i) => !isReady[i.id] && (i.bucket === "now" || (i.pinned && i.bucket === "later"))));
     const later = all.filter((i) => i.bucket === "later" && !i.pinned);
     const hiddenIds = (list) => arr(list).filter((x) => x && x.id && !(c.marks[x.id] && c.marks[x.id].hide));
     return {
-      doc, now, today, all, needs, later,
+      doc, now, today, all, needs, later, ready,
       yours: all.filter((i) => i.bucket === "mine" || (i.typed && i.bucket === "later" && !i.pinned)),
       waiting: all.filter((i) => i.bucket === "waiting").sort((a, b) => (b.age || 0) - (a.age || 0)),
       snoozed: all.filter((i) => i.bucket === "snoozed"),
@@ -228,7 +233,7 @@
   // ---------- actions ----------
   const SAID = { done: "Done", tomorrow: "Moved to tomorrow", dismiss: "Won't show this again", wrong: "Marked wrong.",
                  pin: "Pinned", unpin: "Unpinned", approve: "Rule approved", reject: "Rule declined", accept: "Added to your plan",
-                 skip: "Skipped", received: "Marked as received" };
+                 skip: "Skipped", received: "Marked as received", shot: "Asked · result in minutes" };
   function act(item, action, value, said) {
     const id = str(item.id), at = new Date();
     if (!id) return;
@@ -245,18 +250,19 @@
     else if (action === "answer") { if (/^[qi]-/.test(id)) m.hide = "answered"; else m.answer = str(value); }
     else if (action === "accept") m.plan = "accepted";
     else if (action === "skip") m.plan = "skipped";
+    else if (action === "shot") m.shot = at.getTime();
     c.marks[id] = m;
     const entry = { id: id, title: m.title, action: action, at: at.toISOString() };
     if (value !== undefined && value !== null) entry.value = str(value);
     const label = said || (action === "date" ? "Moved to " + D.full(D.parseIso(value) || at) : action === "answer" ? "Noted" : SAID[action] || "Saved");
-    state.sheet = state.sheet && state.sheet.kind === "q" ? state.sheet : (action === "pin" || action === "unpin" || action === "answer" ? state.sheet : null);
+    state.sheet = state.sheet && state.sheet.kind === "q" ? state.sheet : (action === "pin" || action === "unpin" || action === "answer" || action === "shot" ? state.sheet : null);
     showToast(label, undoable ? id : null);
     enqueue({ kind: "append", path: "inbox/ticks.json", key: "ticks", entry: entry });
   }
   function undo(id) {
     const m = c.marks[id];
     if (!m) return;
-    delete m.hide; delete m.when; delete m.plan;
+    delete m.hide; delete m.when; delete m.plan; delete m.shot;
     m.at = Date.now();
     state.toast = null;
     enqueue({ kind: "append", path: "inbox/ticks.json", key: "ticks", entry: { id: id, title: str(m.title), action: "undo", at: new Date().toISOString() } });
@@ -466,10 +472,12 @@
         const name = i.project || (who ? "" : AREA[i.area]);
         if (name) push(h("span", { class: "proj" }, h("span", { class: "dot a-" + str(i.area) }), name));
       }
-      const pill = i.options && !i.answer ? "Decide" : i.draft ? (i.bucket === "waiting" ? "Nudge ready" : "Draft ready") : "";
+      const shot = i.shot && i.shot.state;
+      const pill = shot === "ready" ? "Ready" : shot === "failed" ? "Needs you" : shot === "asked" ? "Working" : i.options && !i.answer ? "Decide" : i.draft ? (i.bucket === "waiting" ? "Nudge ready" : "Draft ready") : "";
       if (i.amount && !(pill && parts.length > 2)) push(h("span", { class: "amt" }, money(i.amount)));
       if (pill) push(h("span", { class: "pill" }, pill));
     }
+    if (i.private && i.shot && i.shot.state) push(h("span", { class: "pill" }, i.shot.state === "ready" ? "Ready" : i.shot.state === "failed" ? "Needs you" : "Working"));
     if (i.local) push(h("span", null, (c.doc && c.doc.hub ? "Filed in minutes" : "Filed at the next run")));
     return parts.length ? h("span", { class: "m" }, parts) : null;
   }
@@ -553,9 +561,10 @@
     if (!c.doc) { out.push(h("div", { class: "empty" }, state.error && !state.loading ? state.error : "No list yet · after the next run.")); return out; }
     const todays = M.appts.filter((a) => a.date === M.today);
     const plan = M.plan.filter((b) => b.date >= M.today);
-    if (!M.needs.length && !todays.length && !plan.length && !M.yours.length) {
+    if (!M.needs.length && !M.ready.length && !todays.length && !plan.length && !M.yours.length) {
       out.push(h("div", { class: "allclear" }, icon("done", 40), h("h2", null, "All clear."), h("p", null, "Clear.")));
     } else {
+      if (M.ready.length) out.push(sec("Ready for you"), group(M.ready.map((i) => itemRow(i)), "ready"));
       out.push(sec("Needs you"));
       out.push(M.needs.length ? group(M.needs.map((i) => itemRow(i))) : h("div", { class: "empty" }, "Clear."));
     }
@@ -710,6 +719,48 @@
 
   // ---------- sheets ----------
   function closeSheet() { state.sheet = null; render(); }
+  function copyBtn(text, label) {
+    return h("button", { class: "copy", type: "button", "aria-label": "Copy " + label, onclick: (e) => {
+      const done = () => { e.currentTarget && (e.currentTarget.textContent = "Copied"); showToast("Copied", null); };
+      try { navigator.clipboard.writeText(str(text)).then(done, () => showToast("Could not copy", null)); } catch (err) { showToast("Could not copy", null); }
+    } }, "Copy");
+  }
+  // What a first shot left: what was done, what is left for him, the draft to read, the payment sheet.
+  function shotBlocks(i, x, s) {
+    const out = [], shot = (i.shot && i.shot.state) || "";
+    const full = x.shot || {};
+    if (shot === "asked") out.push(h("div", { class: "inset shot" }, h("h4", null, "Working on it"), h("p", null, "First shot under way · result in minutes.")));
+    if (shot === "ready" || shot === "failed") {
+      out.push(h("div", { class: "inset shot " + shot }, h("h4", null, shot === "ready" ? "Ready for you" : "Could not finish"),
+        arr(full.did).length ? h("ul", { class: "did" }, arr(full.did).map((t) => h("li", null, icon("check", 14), h("span", null, str(t))))) : null,
+        arr(full.left).length ? [h("h5", null, "Left for you"), h("ul", { class: "left" }, arr(full.left).map((t) => h("li", null, h("span", null, str(t)))))] : null));
+    }
+    const d = x.draft;
+    if (d) {
+      out.push(h("div", { class: "inset draft" }, h("h4", null, i.bucket === "waiting" ? "Nudge ready in Gmail" : "Draft ready in Gmail"),
+        h("p", null, (d.to ? "To " + str(d.to) + " · " : "") + str(d.subject)),
+        arr(d.files).length ? h("p", { class: "files" }, arr(d.files).map((f) => h("span", { class: "file" }, icon("clip", 14), str(f)))) : null,
+        d.body ? h("div", { class: "draftbody" + (s.draftOpen || str(d.body).length < 500 ? "" : " clamp") }, str(d.body)) : null,
+        d.body && str(d.body).length >= 500 ? h("button", { class: "linkish", type: "button", onclick: () => { s.draftOpen = !s.draftOpen; render(); } }, s.draftOpen ? "Less" : "Read it all") : null,
+        h("div", { class: "btnrow" }, h("a", { class: "btn primary", href: "https://mail.google.com/mail/u/0/#drafts", target: "_blank", rel: "noopener noreferrer" }, "Open Gmail"),
+          d.body ? copyBtn(d.body, "the draft") : null)));
+    }
+    const p = x.sheet;
+    if (p) {
+      const rows = [];
+      const row = (k, v, copy) => { if (v) rows.push(h("dt", null, k), h("dd", null, h("span", null, str(v)), copy ? copyBtn(copy === true ? v : copy, k.toLowerCase()) : null)); };
+      row("Pay", p.to, true);
+      row("Amount", p.amount, str(p.amount).replace(/[^0-9.,]/g, ""));
+      row("How", p.how);
+      row("Message", p.ref, true);
+      row("By", p.due);
+      row("Bill", p.bill);
+      out.push(h("div", { class: "inset pay" }, h("h4", null, "Payment sheet"), h("dl", { class: "facts sheetfacts" }, rows),
+        arr(p.steps).length ? h("ol", { class: "steps" }, arr(p.steps).map((t) => h("li", null, str(t)))) : null,
+        h("p", { class: "setnote" }, "Prepared up to the login. You pay.")));
+    }
+    return out;
+  }
   function sheetItem(M, s) {
     const i = find(M, s.id);
     if (!i) return null;
@@ -726,6 +777,7 @@
       pfact("Due", due ? D.full(D.parseIso(i.due)) + " · " + due.text.toLowerCase() : z ? z.due_text : "");
       if (z) { pfact("From", z.who); pfact("Amount", z.amount); pfact("Source", z.source); }
       if (pf.length) body.push(h("dl", { class: "facts" }, pf));
+      shotBlocks(i, z || {}, s).forEach((n) => body.push(n));
     } else {
       if (i.why) body.push(h("p", { class: "why" }, str(i.why)));
       const facts = [];
@@ -739,10 +791,7 @@
       fact("Source", i.local ? "Added by you, just now" : str(i.source));
       if (i.on_calendar) fact("Calendar", "A reminder is on your calendar");
       if (facts.length) body.push(h("dl", { class: "facts" }, facts));
-      if (i.draft) {
-        body.push(h("div", { class: "inset" }, h("h4", null, i.bucket === "waiting" ? "Nudge ready in Gmail" : "Draft reply ready in Gmail"), h("p", null, str(i.draft.subject)),
-                    h("a", { class: "btn", href: "https://mail.google.com/mail/u/0/#drafts", target: "_blank", rel: "noopener noreferrer" }, "Open Gmail")));
-      }
+      shotBlocks(i, i, s).forEach((n) => body.push(n));
       if (i.options) {
         body.push(h("div", { class: "inset" }, h("h4", null, "Your call"), arr(i.options).map((o) =>
           h("button", { class: "opt" + (i.answer === o.key ? " on" : ""), type: "button", "aria-pressed": i.answer === o.key ? "true" : "false",
@@ -768,6 +817,12 @@
       foot = [btn(i.bucket === "waiting" ? "Received" : "Done", "primary block tall", () => act(i, "done", null, i.bucket === "waiting" ? SAID.received : null)),
               h("div", { class: "btnrow" }, btn("Tomorrow", "", () => act(i, "tomorrow")), btn("Pick a date", "", () => { s.mode = "date"; render(); }),
                 btn(i.pinned ? "Unpin" : "Pin", "", () => act(i, i.pinned ? "unpin" : "pin"))),
+              i.shot && i.shot.state === "asked" ? null : s.mode === "shot"
+                ? h("div", { class: "shotask" }, h("input", { type: "text", maxlength: "200", placeholder: "Anything to add? (optional)", "aria-label": "Anything to add",
+                                                              oninput: (e) => { s.word = e.target.value; },
+                                                              onkeydown: (e) => { if (e.key === "Enter") act(i, "shot", str(s.word).trim() || null); } }),
+                    btn("Go", "primary", () => { const w = str(s.word).trim(); s.mode = null; act(i, "shot", w || null); }))
+                : btn(i.shot ? "Take another shot" : "Take a shot", "block shotbtn", () => { s.mode = "shot"; s.word = ""; render(); }),
               h("div", { class: "btnrow split" }, btn("Not relevant", "text", () => act(i, "dismiss")), btn("Wrong", "text", () => { s.mode = "wrong"; render(); }))];
     }
     return { label: str(i.title), body: body, foot: foot };
