@@ -6,7 +6,7 @@
   const OWNER = "lucabodo", REPO = "stardate", BRANCH = "main";
   const API = "https://api.github.com/repos/" + OWNER + "/" + REPO + "/contents/";
   const K_TOKEN = "stardate.token", K_CACHE = "stardate.cache2", K_LOOK = "stardate.look";
-  const TIMEOUT_MS = 10000, STALE_HOURS = 26, GRACE_MS = 30 * 60000, HOLD_MS = 900;
+  const TIMEOUT_MS = 10000, STALE_HOURS = 26, LIVE_STALE_HOURS = 6, GRACE_MS = 30 * 60000, HOLD_MS = 900;
   const AREA = { real_estate: "Real estate", home: "Home", money: "Money", companies_tax: "Companies and tax",
                  family: "Family", health: "Health", car: "Car", work_admin: "Work admin" };
   const TABS = [["today", "Today"], ["week", "Week"], ["projects", "Projects"], ["waiting", "Waiting"], ["done", "Done"]];
@@ -117,7 +117,7 @@
     }
     throw fail(0, "GitHub was busy");
   }
-  // Tell the hub something changed, so a run picks it up within minutes. Losing a ring is harmless: the hourly run catches up.
+  // Tell the hub something changed, so a run picks it up within minutes. Losing a ring is harmless: the two-hourly run catches up.
   function ring() {
     const hub = c.doc && c.doc.hub;
     if (!hub || !/^https:\/\/[a-z0-9.-]+\.workers\.dev$/.test(str(hub.url)) || !hub.key) return;
@@ -158,8 +158,9 @@
         save();
       } catch (e) {
         if (typeof e.code !== "number" || e.code === 0 || e.code === 429 || e.code >= 500) { state.stuck = true; break; } // keep it and try again later
+        // A refused key loses nothing: what he did stays queued and goes out once a new key is in.
+        if (e.code === 401 || e.code === 403) { state.badToken = true; state.stuck = true; break; }
         c.queue.shift();
-        if (e.code === 401 || e.code === 403) state.badToken = true;
         rollback(job);
         save();
         showToast("Not saved. Try again.", null);
@@ -426,14 +427,24 @@
     const hours = (Date.now() - ms) / 3600000, d = new Date(ms);
     return { ms: ms, hours: hours, text: (D.iso(d) === D.iso(new Date()) ? "" : D.short(d) + " ") + clock(ms) };
   }
+  // With the hub, a run comes at least every two hours in the daytime: six hours without one is out of date.
+  // At night nothing runs by itself, so the morning's first look is not an alarm.
+  function stale(run) {
+    if (!run) return false;
+    if (run.hours > STALE_HOURS) return true;
+    const hr = new Date().getHours();
+    return !!hubOf() && run.hours > LIVE_STALE_HOURS && hr >= 12 && hr < 21;
+  }
   function healthLine(M) {
     const run = lastRun(c.doc);
-    if (state.badToken) return { text: "Key expired · tap to fix", cls: "bad" };
+    if (state.badToken) return { text: "Key refused · tap to fix", cls: "bad" };
     if (state.loading) return { text: "Checking…", cls: "" };
     if (c.queue.length && state.stuck) return { text: c.queue.length + (c.queue.length === 1 ? " change" : " changes") + " waiting to send", cls: "warn" };
     if (c.queue.length && state.queueSince && Date.now() - state.queueSince > 2000) return { text: "Saving…", cls: "" };
     if (!run) return { text: "No list yet", cls: "" };
-    if (run.hours > STALE_HOURS) return { text: "Last run " + run.text + " · out of date", cls: "warn" };
+    if (stale(run)) return { text: "Last run " + run.text + " · out of date", cls: "warn" };
+    if (state.trouble) return { text: "Last run " + run.text + " · runs are failing", cls: "warn" };
+    if (state.error && !state.offline) return { text: "Could not refresh · list from " + run.text, cls: "warn" };
     if (state.offline) return { text: "Offline · list from " + run.text, cls: "warn" };
     return { text: "Last run " + run.text + " ✓", cls: "" };
   }
@@ -505,8 +516,8 @@
   function viewToday(M) {
     const out = [];
     const run = lastRun(c.doc);
-    if (state.badToken) out.push(h("div", { class: "banner bad", role: "alert" }, "Your key has expired. Nothing new can load.", h("div", null, btn("Enter a new key", "", removeKey))));
-    else if (run && run.hours > STALE_HOURS) {
+    if (state.badToken) out.push(h("div", { class: "banner bad", role: "alert" }, "GitHub refused your key. Nothing new can load; what you do here is kept and sent once a new key is in.", h("div", null, btn("Enter a new key", "", removeKey))));
+    else if (stale(run)) {
       out.push(h("div", { class: "banner", role: "alert" }, "This list is out of date. The last run was " + new Date(run.ms).toLocaleDateString("en-CA", { weekday: "long" }) + " at " + clock(run.ms) + ".",
                  h("div", null, btn("Try again", "", refresh))));
     } else if (state.error && !state.offline) out.push(h("div", { class: "banner" }, c.doc ? "The list could not be refreshed. Showing the last good one." : state.error));
@@ -779,7 +790,7 @@
       if (related.length) body.push(h("div", { class: "inset" }, h("h4", null, "Open with them"), related.map((i) =>
         h("button", { class: "checkrow", type: "button", onclick: () => { state.sheet = { kind: "item", id: i.id }; render(); } }, icon("chevron", 14), h("span", null, str(i.title))))));
     }
-    return { label: str(a.title), body: body, foot: [btn("Hide for today", "block", () => act(a, "dismiss", null, "Hidden for the day"))] };
+    return { label: str(a.title), body: body, foot: [btn("Hide", "block", () => act(a, "dismiss", null, "Hidden"))] };
   }
   function sheetSettings(M) {
     const look = document.documentElement.getAttribute("data-look") || "daylight";
@@ -805,10 +816,6 @@
       h("small", null, run ? "Last run " + run.text + (c.doc && c.doc.hub ? " · live: taps in minutes, new mail within half an hour" : next ? " · next about " + D.time(next) : "") : "No list yet"),
       h("small", null, state.lastRefresh ? "List loaded " + clock(state.lastRefresh) : ""),
       c.queue.length ? h("small", null, c.queue.length + " waiting to send") : null)));
-    if (!NATIVE && state.token) {
-      body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "iPhone app"), h("small", null, "Once Stardate is installed from TestFlight, this signs it in for you.")),
-                  h("a", { class: "btn", href: "stardate://setup?k=" + encodeURIComponent(state.token) }, "Sign in")));
-    }
     body.push(h("div", { class: "setrow" }, s_confirm(), null));
     return { label: "Settings", body: body, foot: [btn("Close", "block", closeSheet)] };
   }
@@ -868,7 +875,7 @@
   function openCapture() {
     state.capture = true;
     let dropped = false, found = null;
-    const input = h("input", { type: "text", placeholder: "Add a to-do", "aria-label": "Add a to-do", maxlength: "300", autocomplete: "off",
+    const input = h("input", { type: "text", placeholder: "Add a to-do, or ask", "aria-label": "Add a to-do, or ask", maxlength: "300", autocomplete: "off",
                                autocapitalize: "sentences", enterkeyhint: "done" });
     const chips = h("div", { class: "chiprow", "aria-live": "polite" });
     const dupes = h("div", { class: "dupes" });
@@ -984,7 +991,7 @@
     shell.compact.textContent = titles[1];
     shell.header.replaceChildren(
       h("div", { class: "titles" }, h("div", { class: "over" }, titles[0]), h("h1", { class: "title" }, titles[1]),
-        h("button", { class: "health " + hl.cls, type: "button", "aria-label": hl.text + ". Tap to refresh.", onclick: () => (state.badToken ? removeKey() : refresh()) }, hl.text, state.badToken ? null : icon("refresh", 14))),
+        h("button", { class: "health " + hl.cls, type: "button", "aria-label": hl.text + ". Tap to refresh.", onclick: () => { if (state.badToken) { state.tab = "today"; window.scrollTo(0, 0); render(); } else refresh(); } }, hl.text, state.badToken ? null : icon("refresh", 14))),
       h("button", { class: "icon-btn", type: "button", "aria-label": "Search", onclick: openSearch }, icon("search", 24)),
       h("button", { class: "icon-btn", type: "button", "aria-label": "Settings", onclick: () => { state.sheet = { kind: "settings" }; render(); } }, icon("more", 24)));
     const view = tab === "today" ? viewToday(M) : tab === "week" ? viewWeek(M) : tab === "projects" ? viewProjects(M) : tab === "waiting" ? viewWaiting(M) : viewDone(M);
@@ -1048,6 +1055,7 @@
       if (l && l.ok) {
         state.pushKey = str(l.push_key);
         if (c.push && l.push_on === false && !NATIVE) { c.push = false; state.pushNote = "Notifications stopped. Switch them on again."; save(); render(); }
+        if (!!l.trouble !== !!state.trouble) { state.trouble = !!l.trouble; render(); }
         if (liveSaved && l.saved > liveSaved) refresh();
         liveSaved = l.saved || liveSaved || 1;
       }
