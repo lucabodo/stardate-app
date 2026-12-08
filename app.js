@@ -680,8 +680,14 @@
     body.push(h("h3", { tabindex: "-1" }, str(i.private ? "Private item" : i.what || i.title)));
     const due = D.dueLabel(i.due, M.now);
     if (i.private) {
-      body.push(h("p", { class: "why" }, "Details are kept off this screen."));
-      if (due) body.push(h("dl", { class: "facts" }, h("dt", null, "Due"), h("dd", null, D.full(D.parseIso(i.due)) + " · " + due.text.toLowerCase())));
+      const z = i.sealed && typeof i.sealed === "object" ? i.sealed : null;
+      if (z && z.title) body.push(h("p", { class: "why" }, h("b", null, str(z.title))));
+      body.push(h("p", { class: "why" }, z && z.why ? str(z.why) : z ? "" : "Details are kept off this screen."));
+      const pf = [];
+      const pfact = (k, v) => { if (v) pf.push(h("dt", null, k), h("dd", null, str(v))); };
+      pfact("Due", due ? D.full(D.parseIso(i.due)) + " · " + due.text.toLowerCase() : z ? z.due_text : "");
+      if (z) { pfact("From", z.who); pfact("Amount", z.amount); pfact("Source", z.source); }
+      if (pf.length) body.push(h("dl", { class: "facts" }, pf));
     } else {
       if (i.why) body.push(h("p", { class: "why" }, str(i.why)));
       const facts = [];
