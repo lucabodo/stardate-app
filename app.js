@@ -6,7 +6,6 @@
   const OWNER = "lucabodo", REPO = "stardate", BRANCH = "main";
   const API = "https://api.github.com/repos/" + OWNER + "/" + REPO + "/contents/";
   const K_TOKEN = "stardate.token", K_CACHE = "stardate.cache2", K_LOOK = "stardate.look";
-  const VAPID = ""; // public key for notifications; empty means the switch is not offered
   const TIMEOUT_MS = 10000, STALE_HOURS = 26, GRACE_MS = 30 * 60000, HOLD_MS = 900;
   const AREA = { real_estate: "Real estate", home: "Home", money: "Money", companies_tax: "Companies and tax",
                  family: "Family", health: "Health", car: "Car", work_admin: "Work admin" };
@@ -33,7 +32,7 @@
   const c = loadCache();
   const state = { token: store.get(K_TOKEN), tab: "today", loading: false, error: "", offline: false, badToken: false, stuck: false,
                   sheet: null, toast: null, capture: false, search: false, busy: false, setupError: "", lastRefresh: 0,
-                  fresh: {}, scroll: {}, queueSince: 0, pushNote: "" };
+                  fresh: {}, scroll: {}, queueSince: 0, pushNote: "", pushKey: "" };
   const save = () => store.set(K_CACHE, JSON.stringify(c));
   const pending = {}; // ticks in their short grace period: id -> timer
   // Inside the iPhone app this page runs in a frame the app owns; the app hands over the phone's
@@ -360,23 +359,32 @@
     document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute("content", bg));
   }
   // ---------- notifications (offered only when a key is configured) ----------
-  function canPush() { return !!VAPID && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window; }
+  // The hub holds the signing key; the page only ever sees its public half (from the live check).
+  const hubOf = () => { const hub = c.doc && c.doc.hub; return hub && /^https:\/\/[a-z0-9.-]+\.workers\.dev$/.test(str(hub.url)) && hub.key ? hub : null; };
+  const hubCall = (path, init) => { const hub = hubOf(); return fetch(hub.url + path, Object.assign({ cache: "no-store" }, init, { headers: Object.assign({ Authorization: "Bearer " + hub.key, "Content-Type": "application/json" }, init && init.headers) })); };
+  function canPush() { return !NATIVE && !!hubOf() && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window; }
   async function togglePush() {
     try {
-      const reg = await navigator.serviceWorker.ready;
       if (c.push) {
+        const reg = await navigator.serviceWorker.ready;
         const sub = await reg.pushManager.getSubscription();
         if (sub) await sub.unsubscribe();
         c.push = false;
-        enqueue({ kind: "put", path: "inbox/push.json", doc: { subscription: null, at: new Date().toISOString() } });
+        hubCall("/subscribe", { method: "POST", body: JSON.stringify({ subscription: null }) }).catch(() => {});
       } else {
+        // Asked first, while the tap still counts as his: the iPhone refuses a request that comes later.
         const perm = await Notification.requestPermission();
         if (perm !== "granted") { state.pushNote = "Blocked. Turn them on in iPhone Settings, under Notifications, Stardate."; render(); return; }
-        const pad = "=".repeat((4 - (VAPID.length % 4)) % 4);
-        const key = Uint8Array.from(atob((VAPID + pad).replace(/-/g, "+").replace(/_/g, "/")), (ch) => ch.charCodeAt(0));
+        if (!state.pushKey) { const l = await (await hubCall("/live")).json(); state.pushKey = str(l.push_key); }
+        const pad = "=".repeat((4 - (state.pushKey.length % 4)) % 4);
+        const key = Uint8Array.from(atob((state.pushKey + pad).replace(/-/g, "+").replace(/_/g, "/")), (ch) => ch.charCodeAt(0));
+        const reg = await navigator.serviceWorker.ready;
+        const old = await reg.pushManager.getSubscription();
+        if (old) await old.unsubscribe();
         const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+        const r = await hubCall("/subscribe", { method: "POST", body: JSON.stringify({ subscription: sub.toJSON() }) });
+        if (r.status !== 200) throw new Error("hub " + r.status);
         c.push = true;
-        enqueue({ kind: "put", path: "inbox/push.json", doc: { subscription: sub.toJSON(), at: new Date().toISOString() } });
       }
       state.pushNote = "";
     } catch (e) {
@@ -790,7 +798,7 @@
         paintChrome(); render();
       } })));
     if (canPush()) {
-      body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Notifications"), h("small", null, state.pushNote || "A nudge when something new needs you.")),
+      body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Notifications"), h("small", null, state.pushNote || (c.push ? "On. Stardate writes to you here." : "A message when something needs you. Replaces Telegram."))),
                   h("button", { class: "switch", type: "button", role: "switch", "aria-checked": c.push ? "true" : "false", "aria-label": "Notifications", onclick: togglePush })));
     }
     body.push(h("div", { class: "setrow" }, h("div", null, h("b", null, "Status"),
@@ -1030,6 +1038,25 @@
   }
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.sheet) closeSheet(); });
   setInterval(() => { if (document.visibilityState === "visible") { pump(); refresh(); } }, 5 * 60000);
+  // Live: while the app is on screen, ask the hub every few seconds whether a new list was saved, and load it if so.
+  let liveBusy = false, liveSaved = 0;
+  async function live() {
+    if (liveBusy || !state.token || !hubOf() || document.visibilityState !== "visible") return;
+    liveBusy = true;
+    try {
+      const l = await (await hubCall("/live")).json();
+      if (l && l.ok) {
+        state.pushKey = str(l.push_key);
+        if (c.push && l.push_on === false && !NATIVE) { c.push = false; state.pushNote = "Notifications stopped. Switch them on again."; save(); render(); }
+        if (liveSaved && l.saved > liveSaved) refresh();
+        liveSaved = l.saved || liveSaved || 1;
+      }
+    } catch (e) { /* the five-minute check still runs */ }
+    liveBusy = false;
+  }
+  setInterval(live, 10000);
+  live();
+  if (navigator.serviceWorker) navigator.serviceWorker.addEventListener("message", (e) => { if (e.data === "refresh") refresh(); });
   if (!c.seen && c.doc) rememberSeen();
   // What the iPhone app may ask of this page: load the list again, sign in with the key the web app handed over,
   // and note the phone's notification address.
