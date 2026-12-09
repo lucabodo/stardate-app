@@ -473,7 +473,7 @@
         if (name) push(h("span", { class: "proj" }, h("span", { class: "dot a-" + str(i.area) }), name));
       }
       const shot = i.shot && i.shot.state;
-      const pill = shot === "ready" ? "Ready" : shot === "failed" ? "Needs you" : shot === "asked" ? "Working" : i.options && !i.answer ? "Decide" : i.draft ? (i.bucket === "waiting" ? "Nudge ready" : "Draft ready") : "";
+      const pill = shot === "ready" ? "Ready" : shot === "failed" ? "Needs you" : shot === "asked" ? "Working" : shot === "desk" ? "At your PC" : i.options && !i.answer ? "Decide" : i.draft ? (i.bucket === "waiting" ? "Nudge ready" : "Draft ready") : "";
       if (i.amount && !(pill && parts.length > 2)) push(h("span", { class: "amt" }, money(i.amount)));
       if (pill) push(h("span", { class: "pill" }, pill));
     }
@@ -729,6 +729,7 @@
   function shotBlocks(i, x, s) {
     const out = [], shot = (i.shot && i.shot.state) || "";
     const full = x.shot || {};
+    if (shot === "desk") out.push(h("div", { class: "inset shot" }, h("h4", null, "Working on it"), h("p", null, "Your PC is fetching the document · result in minutes while it is on.")));
     if (shot === "asked") out.push(h("div", { class: "inset shot" }, h("h4", null, "Working on it"), h("p", null, "First shot under way · result in minutes.")));
     if (shot === "ready" || shot === "failed") {
       out.push(h("div", { class: "inset shot " + shot }, h("h4", null, shot === "ready" ? "Ready for you" : "Could not finish"),
@@ -817,7 +818,7 @@
       foot = [btn(i.bucket === "waiting" ? "Received" : "Done", "primary block tall", () => act(i, "done", null, i.bucket === "waiting" ? SAID.received : null)),
               h("div", { class: "btnrow" }, btn("Tomorrow", "", () => act(i, "tomorrow")), btn("Pick a date", "", () => { s.mode = "date"; render(); }),
                 btn(i.pinned ? "Unpin" : "Pin", "", () => act(i, i.pinned ? "unpin" : "pin"))),
-              i.shot && i.shot.state === "asked" ? null : s.mode === "shot"
+              i.shot && (i.shot.state === "asked" || i.shot.state === "desk") ? null : s.mode === "shot"
                 ? h("div", { class: "shotask" }, h("input", { type: "text", maxlength: "200", placeholder: "Anything to add? (optional)", "aria-label": "Anything to add",
                                                               oninput: (e) => { s.word = e.target.value; },
                                                               onkeydown: (e) => { if (e.key === "Enter") act(i, "shot", str(s.word).trim() || null); } }),
